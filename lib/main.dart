@@ -10,10 +10,12 @@ import 'views/screens/splash_screen.dart';
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  // Bloqueo de orientación vertical preferida en móvil y mantener pantalla encendida
+  // Permitir todas las orientaciones para uso en celular, tablet y TV
   await SystemChrome.setPreferredOrientations([
     DeviceOrientation.portraitUp,
     DeviceOrientation.portraitDown,
+    DeviceOrientation.landscapeLeft,
+    DeviceOrientation.landscapeRight,
   ]);
 
   try {
