@@ -57,7 +57,7 @@ class ClubConfigModel {
       logoPath: map['logoPath'] as String?,
       velocidadDefaultSegundos:
           ((map['velocidadDefaultSegundos'] as num?)?.toDouble() ?? 4.0)
-              .clamp(2.0, 15.0),
+              .clamp(0.5, 15.0),
       incluirCoplaDefault: (map['incluirCoplaDefault'] as int? ?? 0) == 1,
       autoReanudarSegundos: map['autoReanudarSegundos'] as int?,
       ultimaActualizacion: map['ultimaActualizacion'] != null

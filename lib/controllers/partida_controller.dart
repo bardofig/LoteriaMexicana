@@ -52,7 +52,12 @@ class PartidaController extends ChangeNotifier {
     required this.numeroPartida,
     double velocidadInicial = 4.0,
   }) {
-    _velocidadSegundos = velocidadInicial.clamp(2.0, 15.0);
+    _velocidadSegundos = _normalizarVelocidad(velocidadInicial);
+  }
+
+  static double _normalizarVelocidad(double valor) {
+    final redondeado = (valor * 2).round() / 2.0;
+    return redondeado.clamp(0.5, 15.0);
   }
 
   // Getters
@@ -70,6 +75,21 @@ class PartidaController extends ChangeNotifier {
   Set<String> get reglasYaGanadasIds => Set.unmodifiable(_reglasYaGanadasIds);
   int? get autoReanudarSegundos => _autoReanudarSegundos;
   ResultadoEvaluacionCarta? get ultimoResultadoAutomatico => _ultimoResultadoAutomatico;
+
+  /// Mapa de cartas ya cantadas -> posición exacta de salida (1..54).
+  Map<int, int> get posicionesCartasCantadas {
+    final mapa = <int, int>{};
+    for (int i = 0; i < _cartasCantadas.length; i++) {
+      mapa[_cartasCantadas[i]] = i + 1;
+    }
+    return mapa;
+  }
+
+  /// Devuelve la posición (1-based) en que salió [numeroCarta], o `null` si aún no sale.
+  int? posicionDeCarta(int numeroCarta) {
+    final idx = _cartasCantadas.indexOf(numeroCarta);
+    return idx == -1 ? null : idx + 1;
+  }
 
   /// Conecta las reglas 4x4 configuradas del club, las tablas activas y los socios
   /// para habilitar la detección automática de ganadores en tiempo real.
@@ -268,7 +288,7 @@ class PartidaController extends ChangeNotifier {
 
       // Intervalo entre cartas: esperamos _velocidadSegundos después de que terminó de cantar la carta
       final esperaTotalMs = (_velocidadSegundos * 1000).toInt();
-      const pasoMs = 60;
+      const pasoMs = 50;
       int transcurrido = 0;
       while (transcurrido < esperaTotalMs &&
           _estado == EstadoPartida.cantando &&
@@ -375,9 +395,9 @@ class PartidaController extends ChangeNotifier {
     await avanzarSiguienteCarta();
   }
 
-  /// Modifica la velocidad en caliente (de 2.0s a 15.0s).
+  /// Modifica la velocidad en caliente (de 0.5s a 15.0s en pasos de 0.5s).
   void setVelocidad(double nuevaVelocidad) {
-    _velocidadSegundos = nuevaVelocidad.clamp(2.0, 15.0);
+    _velocidadSegundos = _normalizarVelocidad(nuevaVelocidad);
     notifyListeners();
     _guardarEstadoPartida();
   }

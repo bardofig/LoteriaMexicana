@@ -37,7 +37,7 @@ class _ClubConfigScreenState extends State<ClubConfigScreen> {
     _nombreCtrl = TextEditingController(text: club.nombre);
     _ubicacionCtrl = TextEditingController(text: club.ubicacion);
     _logoPath = club.logoPath;
-    _velocidadDefault = club.velocidadDefaultSegundos.clamp(2.0, 15.0);
+    _velocidadDefault = club.velocidadDefaultSegundos.clamp(0.5, 15.0);
     _incluirCoplaDefault = club.incluirCoplaDefault;
     _autoReanudarSegundos = club.autoReanudarSegundos;
   }
@@ -267,14 +267,59 @@ class _ClubConfigScreenState extends State<ClubConfigScreen> {
                         ),
                       ],
                     ),
-                    Slider(
-                      value: _velocidadDefault,
-                      min: 2.0,
-                      max: 15.0,
-                      divisions: 26,
-                      activeColor: AppTheme.rosaMexicano,
-                      label: '${_velocidadDefault.toStringAsFixed(1)} s',
-                      onChanged: (v) => setState(() => _velocidadDefault = v),
+                    Row(
+                      children: [
+                        IconButton(
+                          visualDensity: VisualDensity.compact,
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+                          icon: const Icon(Icons.remove_circle_outline),
+                          color: AppTheme.rosaMexicano,
+                          tooltip: 'Reducir 0.5s',
+                          onPressed: _velocidadDefault > 0.5
+                              ? () {
+                                  HapticFeedback.selectionClick();
+                                  setState(() {
+                                    _velocidadDefault =
+                                        (((_velocidadDefault - 0.5) * 2).round() / 2.0)
+                                            .clamp(0.5, 15.0);
+                                  });
+                                }
+                              : null,
+                        ),
+                        Expanded(
+                          child: Slider(
+                            value: _velocidadDefault.clamp(0.5, 15.0),
+                            min: 0.5,
+                            max: 15.0,
+                            divisions: 29,
+                            activeColor: AppTheme.rosaMexicano,
+                            label: '${_velocidadDefault.toStringAsFixed(1)} s',
+                            onChanged: (v) => setState(() {
+                              _velocidadDefault =
+                                  ((v * 2).round() / 2.0).clamp(0.5, 15.0);
+                            }),
+                          ),
+                        ),
+                        IconButton(
+                          visualDensity: VisualDensity.compact,
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+                          icon: const Icon(Icons.add_circle_outline),
+                          color: AppTheme.rosaMexicano,
+                          tooltip: 'Aumentar 0.5s',
+                          onPressed: _velocidadDefault < 15.0
+                              ? () {
+                                  HapticFeedback.selectionClick();
+                                  setState(() {
+                                    _velocidadDefault =
+                                        (((_velocidadDefault + 0.5) * 2).round() / 2.0)
+                                            .clamp(0.5, 15.0);
+                                  });
+                                }
+                              : null,
+                        ),
+                      ],
                     ),
                     SwitchListTile(
                       contentPadding: EdgeInsets.zero,

@@ -18,6 +18,7 @@ import '../widgets/anuncio_ganador_modal.dart';
 import '../widgets/carta_loteria_widget.dart';
 import '../dialogs/registro_ganador_dialog.dart';
 import '../widgets/verificacion_loteria_dialog.dart';
+import '../widgets/verificador_cartas_sheet.dart';
 import '../widgets/reporte_ganadores_dialog.dart';
 
 /// Pantalla de juego en vivo ("Mesa de Cantado") para la Lotería Mexicana.
@@ -99,6 +100,7 @@ class _PartidaScreenState extends State<PartidaScreen> with WidgetsBindingObserv
       builder: (_) => AnuncioGanadorModal(
         resultado: resultado,
         cartasCantadas: widget.controller.cartasCantadas.toSet(),
+        posicionesCartas: widget.controller.posicionesCartasCantadas,
         autoReanudarSegundos: widget.controller.autoReanudarSegundos,
       ),
     );
@@ -709,6 +711,35 @@ class _PartidaScreenState extends State<PartidaScreen> with WidgetsBindingObserv
     );
   }
 
+  Future<void> _mostrarVerificadorCartas() async {
+    HapticFeedback.lightImpact();
+    final c = widget.controller;
+    if (c.estado == EstadoPartida.cantando) {
+      await c.pausar();
+    }
+    if (!mounted) return;
+    await VerificadorCartasSheet.mostrar(
+      context,
+      cartasCantadas: c.cartasCantadas,
+      numeroPartida: c.numeroPartida,
+      onImprimirPdf: c.partidaId != null
+          ? () async {
+              await widget.jornadaController.recargarDatosJornada();
+              final partidaModel = widget.jornadaController.partidas.firstWhere(
+                (p) => p.id == c.partidaId,
+              );
+              await PdfReportService.imprimirReportePartida(
+                partida: partidaModel,
+                premios: c.ganadoresRegistrados,
+              );
+            }
+          : null,
+      onInspeccionarCarta: (carta) {
+        setState(() => _cartaInspeccionada = carta);
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = widget.controller;
@@ -770,6 +801,11 @@ class _PartidaScreenState extends State<PartidaScreen> with WidgetsBindingObserv
             },
           ),
           IconButton(
+            icon: const Icon(Icons.fact_check),
+            tooltip: 'Verificar cartas y posiciones',
+            onPressed: _mostrarVerificadorCartas,
+          ),
+          IconButton(
             icon: const Icon(Icons.picture_as_pdf),
             tooltip: 'Emitir PDF de la partida',
             onPressed: () async {
@@ -796,16 +832,37 @@ class _PartidaScreenState extends State<PartidaScreen> with WidgetsBindingObserv
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('Cartas: ${c.cartasCantadas.length} / 54', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                      if (c.tablasActivas.isNotEmpty)
-                        Text(
-                          'Vigilando ${c.tablasActivas.length} tablas activas',
-                          style: const TextStyle(fontSize: 11, color: AppTheme.verdeBandera, fontWeight: FontWeight.w600),
-                        ),
-                    ],
+                  InkWell(
+                    onTap: _mostrarVerificadorCartas,
+                    borderRadius: BorderRadius.circular(8),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 2, horizontal: 4),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                'Cartas: ${c.cartasCantadas.length} / 54',
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 13,
+                                  decoration: TextDecoration.underline,
+                                ),
+                              ),
+                              const SizedBox(width: 4),
+                              const Icon(Icons.fact_check_outlined, size: 15, color: AppTheme.rosaMexicano),
+                            ],
+                          ),
+                          if (c.tablasActivas.isNotEmpty)
+                            Text(
+                              'Vigilando ${c.tablasActivas.length} tablas activas',
+                              style: const TextStyle(fontSize: 11, color: AppTheme.verdeBandera, fontWeight: FontWeight.w600),
+                            ),
+                        ],
+                      ),
+                    ),
                   ),
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
@@ -1003,25 +1060,49 @@ class _PartidaScreenState extends State<PartidaScreen> with WidgetsBindingObserv
                                   padding: const EdgeInsets.symmetric(horizontal: 12),
                                   itemCount: c.cartasCantadas.length,
                                   itemBuilder: (context, index) {
-                                    final numero = c.cartasCantadas[c.cartasCantadas.length - 1 - index];
+                                    final posicion = c.cartasCantadas.length - index;
+                                    final numero = c.cartasCantadas[posicion - 1];
                                     final carta = CartasCatalogo.obtenerPorNumero(numero);
 
                                     return Padding(
                                       padding: const EdgeInsets.symmetric(horizontal: 4.0),
-                                      child: Draggable<CartaLoteriaModel>(
-                                        data: carta,
-                                        feedback: Material(
-                                          color: Colors.transparent,
-                                          child: Opacity(
-                                            opacity: 0.85,
-                                            child: CartaLoteriaWidget(carta: carta, width: 80, height: 115, esCartaPequena: true),
+                                      child: Stack(
+                                        children: [
+                                          Draggable<CartaLoteriaModel>(
+                                            data: carta,
+                                            feedback: Material(
+                                              color: Colors.transparent,
+                                              child: Opacity(
+                                                opacity: 0.85,
+                                                child: CartaLoteriaWidget(carta: carta, width: 80, height: 115, esCartaPequena: true),
+                                              ),
+                                            ),
+                                            childWhenDragging: Opacity(
+                                              opacity: 0.4,
+                                              child: CartaLoteriaWidget(carta: carta, width: 58, height: 80, esCartaPequena: true),
+                                            ),
+                                            child: CartaLoteriaWidget(carta: carta, width: 58, height: 80, esCartaPequena: true),
                                           ),
-                                        ),
-                                        childWhenDragging: Opacity(
-                                          opacity: 0.4,
-                                          child: CartaLoteriaWidget(carta: carta, width: 58, height: 80, esCartaPequena: true),
-                                        ),
-                                        child: CartaLoteriaWidget(carta: carta, width: 58, height: 80, esCartaPequena: true),
+                                          Positioned(
+                                            top: 2,
+                                            left: 2,
+                                            child: Container(
+                                              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                                              decoration: BoxDecoration(
+                                                color: Colors.black87,
+                                                borderRadius: BorderRadius.circular(4),
+                                              ),
+                                              child: Text(
+                                                '#$posicion',
+                                                style: const TextStyle(
+                                                  color: AppTheme.amarilloCempasuchil,
+                                                  fontSize: 9,
+                                                  fontWeight: FontWeight.bold,
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                        ],
                                       ),
                                     );
                                   },
@@ -1044,19 +1125,51 @@ class _PartidaScreenState extends State<PartidaScreen> with WidgetsBindingObserv
                       children: [
                         Row(
                           children: [
-                            const Icon(Icons.speed, size: 20, color: AppTheme.rosaMexicano),
-                            const SizedBox(width: 8),
-                            Text('Ritmo: ${c.velocidadSegundos.toStringAsFixed(1)}s', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                            const Icon(Icons.speed, size: 18, color: AppTheme.rosaMexicano),
+                            const SizedBox(width: 6),
+                            Text(
+                              '${c.velocidadSegundos.toStringAsFixed(1)}s',
+                              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                            ),
+                            const SizedBox(width: 4),
+                            IconButton(
+                              visualDensity: VisualDensity.compact,
+                              padding: EdgeInsets.zero,
+                              constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+                              icon: const Icon(Icons.remove_circle_outline),
+                              color: AppTheme.rosaMexicano,
+                              tooltip: 'Reducir 0.5s',
+                              onPressed: c.velocidadSegundos > 0.5
+                                  ? () {
+                                      HapticFeedback.selectionClick();
+                                      c.setVelocidad(c.velocidadSegundos - 0.5);
+                                    }
+                                  : null,
+                            ),
                             Expanded(
                               child: Slider(
-                                value: c.velocidadSegundos.clamp(2.0, 15.0),
-                                min: 2.0,
+                                value: c.velocidadSegundos.clamp(0.5, 15.0),
+                                min: 0.5,
                                 max: 15.0,
-                                divisions: 26,
+                                divisions: 29,
                                 activeColor: AppTheme.rosaMexicano,
                                 label: '${c.velocidadSegundos.toStringAsFixed(1)}s',
                                 onChanged: (val) => c.setVelocidad(val),
                               ),
+                            ),
+                            IconButton(
+                              visualDensity: VisualDensity.compact,
+                              padding: EdgeInsets.zero,
+                              constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+                              icon: const Icon(Icons.add_circle_outline),
+                              color: AppTheme.rosaMexicano,
+                              tooltip: 'Aumentar 0.5s',
+                              onPressed: c.velocidadSegundos < 15.0
+                                  ? () {
+                                      HapticFeedback.selectionClick();
+                                      c.setVelocidad(c.velocidadSegundos + 0.5);
+                                    }
+                                  : null,
                             ),
                           ],
                         ),
@@ -1124,6 +1237,12 @@ class _PartidaScreenState extends State<PartidaScreen> with WidgetsBindingObserv
                                   label: const Text('Siguiente'),
                                   onPressed: () => c.avanzarManual(),
                                 ),
+                              OutlinedButton.icon(
+                                style: OutlinedButton.styleFrom(foregroundColor: AppTheme.rosaMexicano, side: const BorderSide(color: AppTheme.rosaMexicano)),
+                                icon: const Icon(Icons.fact_check, size: 18),
+                                label: const Text('Verificar'),
+                                onPressed: _mostrarVerificadorCartas,
+                              ),
                               IconButton(
                                 tooltip: 'Intermedio de Convivencia',
                                 icon: const Icon(Icons.restaurant, color: Colors.orange),

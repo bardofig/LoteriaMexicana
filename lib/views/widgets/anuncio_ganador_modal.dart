@@ -5,6 +5,7 @@ import 'package:flutter_animate/flutter_animate.dart';
 import '../../core/app_theme.dart';
 import '../../core/cartas_catalogo.dart';
 import '../../domain/evaluador_ganadores_engine.dart';
+import 'patron_4x4_preview.dart';
 
 /// Acciones posibles al confirmar el modal de ganador en vivo.
 enum AccionPostGanador {
@@ -18,12 +19,14 @@ enum AccionPostGanador {
 class AnuncioGanadorModal extends StatefulWidget {
   final ResultadoEvaluacionCarta resultado;
   final Set<int> cartasCantadas;
+  final Map<int, int>? posicionesCartas;
   final int? autoReanudarSegundos;
 
   const AnuncioGanadorModal({
     super.key,
     required this.resultado,
     required this.cartasCantadas,
+    this.posicionesCartas,
     this.autoReanudarSegundos,
   });
 
@@ -232,12 +235,38 @@ class _AnuncioGanadorModalState extends State<AnuncioGanadorModal> {
                               ],
                             ),
                           ),
+                          const SizedBox(width: 8),
+                          Patron4x4Preview(
+                            celdasActivas: actual.celdasGanadoras.toSet(),
+                            colorActivo: AppTheme.rosaMexicano,
+                            size: 52,
+                          ),
                         ],
                       ),
                     ),
-                    const SizedBox(height: 12),
+                    const SizedBox(height: 10),
+                    Wrap(
+                      alignment: WrapAlignment.center,
+                      spacing: 12,
+                      runSpacing: 4,
+                      children: const [
+                        _LeyendaCelda(
+                          color: AppTheme.doradoPremio,
+                          texto: 'Patrón ganador',
+                        ),
+                        _LeyendaCelda(
+                          color: AppTheme.verdeBandera,
+                          texto: 'Ya salió',
+                        ),
+                        _LeyendaCelda(
+                          color: Colors.black54,
+                          texto: 'No requerida',
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
                     ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 320),
+                      constraints: const BoxConstraints(maxWidth: 330),
                       child: AspectRatio(
                         aspectRatio: 0.78,
                         child: GridView.builder(
@@ -246,8 +275,8 @@ class _AnuncioGanadorModalState extends State<AnuncioGanadorModal> {
                           gridDelegate:
                               const SliverGridDelegateWithFixedCrossAxisCount(
                             crossAxisCount: 4,
-                            crossAxisSpacing: 5,
-                            mainAxisSpacing: 5,
+                            crossAxisSpacing: 6,
+                            mainAxisSpacing: 6,
                             childAspectRatio: 0.72,
                           ),
                           itemBuilder: (_, idx) {
@@ -257,66 +286,162 @@ class _AnuncioGanadorModalState extends State<AnuncioGanadorModal> {
                                 actual.celdasGanadoras.contains(idx);
                             final estaMarcada =
                                 widget.cartasCantadas.contains(cartaNum);
+                            final posSalida = widget.posicionesCartas?[cartaNum];
 
                             return Container(
                               decoration: BoxDecoration(
-                                borderRadius: BorderRadius.circular(8),
+                                borderRadius: BorderRadius.circular(10),
                                 border: Border.all(
                                   color: esGanadora
                                       ? AppTheme.doradoPremio
                                       : (estaMarcada
                                           ? AppTheme.verdeBandera
-                                          : Colors.grey.shade300),
-                                  width: esGanadora ? 3 : 1.2,
+                                          : Colors.grey.shade400),
+                                  width: esGanadora ? 3.5 : 1.2,
                                 ),
                                 boxShadow: esGanadora
                                     ? [
                                         BoxShadow(
                                           color: AppTheme.doradoPremio
-                                              .withValues(alpha: 0.65),
-                                          blurRadius: 8,
+                                              .withValues(alpha: 0.85),
+                                          blurRadius: 10,
+                                          spreadRadius: 1,
+                                        ),
+                                        BoxShadow(
+                                          color: AppTheme.rosaMexicano
+                                              .withValues(alpha: 0.45),
+                                          blurRadius: 6,
                                         ),
                                       ]
                                     : null,
                               ),
-                              child: ClipRRect(
-                                borderRadius: BorderRadius.circular(6),
-                                child: Stack(
-                                  fit: StackFit.expand,
-                                  children: [
-                                    Image.asset(
-                                      carta.assetImagen,
-                                      fit: BoxFit.cover,
-                                    ),
-                                    if (estaMarcada)
-                                      Container(
-                                        color: (esGanadora
-                                                ? AppTheme.doradoPremio
-                                                : AppTheme.verdeBandera)
-                                            .withValues(alpha: 0.28),
+                              child: Container(
+                                decoration: BoxDecoration(
+                                  borderRadius: BorderRadius.circular(6),
+                                  border: esGanadora
+                                      ? Border.all(color: Colors.white, width: 1.5)
+                                      : null,
+                                ),
+                                child: ClipRRect(
+                                  borderRadius: BorderRadius.circular(5),
+                                  child: Stack(
+                                    fit: StackFit.expand,
+                                    children: [
+                                      Image.asset(
+                                        carta.assetImagen,
+                                        fit: BoxFit.cover,
                                       ),
-                                    if (esGanadora)
-                                      const Center(
-                                        child: Icon(
-                                          Icons.star,
-                                          color: AppTheme.doradoPremio,
-                                          size: 26,
-                                          shadows: [
-                                            Shadow(
+                                      if (!esGanadora)
+                                        Container(
+                                          color: Colors.black.withValues(
+                                            alpha: estaMarcada ? 0.50 : 0.68,
+                                          ),
+                                        ),
+                                      if (esGanadora) ...[
+                                        Positioned(
+                                          top: 3,
+                                          left: 3,
+                                          child: Container(
+                                            padding: const EdgeInsets.symmetric(
+                                                horizontal: 4, vertical: 1),
+                                            decoration: BoxDecoration(
+                                              color: Colors.black
+                                                  .withValues(alpha: 0.85),
+                                              borderRadius:
+                                                  BorderRadius.circular(4),
+                                              border: Border.all(
+                                                color: AppTheme.doradoPremio,
+                                                width: 0.8,
+                                              ),
+                                            ),
+                                            child: Text(
+                                              posSalida != null
+                                                  ? 'Pos #$posSalida'
+                                                  : '#${carta.numero}',
+                                              style: const TextStyle(
+                                                color: AppTheme.doradoPremio,
+                                                fontSize: 8.5,
+                                                fontWeight: FontWeight.w900,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                        Center(
+                                          child: Container(
+                                            width: 32,
+                                            height: 32,
+                                            decoration: BoxDecoration(
+                                              color: AppTheme.rosaMexicano,
+                                              shape: BoxShape.circle,
+                                              border: Border.all(
+                                                color: AppTheme.doradoPremio,
+                                                width: 2.5,
+                                              ),
+                                              boxShadow: const [
+                                                BoxShadow(
+                                                  color: Colors.black54,
+                                                  blurRadius: 6,
+                                                ),
+                                              ],
+                                            ),
+                                            child: const Icon(
+                                              Icons.check_rounded,
+                                              color: Colors.white,
+                                              size: 20,
+                                            ),
+                                          )
+                                              .animate(
+                                                onPlay: (c) =>
+                                                    c.repeat(reverse: true),
+                                              )
+                                              .scale(
+                                                begin: const Offset(0.94, 0.94),
+                                                end: const Offset(1.08, 1.08),
+                                                duration: 650.ms,
+                                              ),
+                                        ),
+                                        Positioned(
+                                          left: 0,
+                                          right: 0,
+                                          bottom: 0,
+                                          child: Container(
+                                            padding: const EdgeInsets.symmetric(
+                                                horizontal: 3, vertical: 2),
+                                            color: AppTheme.doradoPremio,
+                                            child: Text(
+                                              carta.nombre,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              textAlign: TextAlign.center,
+                                              style: const TextStyle(
                                                 color: Colors.black,
-                                                blurRadius: 6),
-                                          ],
+                                                fontSize: 8.5,
+                                                fontWeight: FontWeight.w900,
+                                              ),
+                                            ),
+                                          ),
                                         ),
-                                      )
-                                    else if (estaMarcada)
-                                      const Center(
-                                        child: Icon(
-                                          Icons.check_circle,
-                                          color: Colors.white,
-                                          size: 20,
+                                      ] else if (estaMarcada) ...[
+                                        Positioned(
+                                          top: 3,
+                                          right: 3,
+                                          child: Container(
+                                            width: 18,
+                                            height: 18,
+                                            decoration: const BoxDecoration(
+                                              color: AppTheme.verdeBandera,
+                                              shape: BoxShape.circle,
+                                            ),
+                                            child: const Icon(
+                                              Icons.check,
+                                              color: Colors.white,
+                                              size: 12,
+                                            ),
+                                          ),
                                         ),
-                                      ),
-                                  ],
+                                      ],
+                                    ],
+                                  ),
                                 ),
                               ),
                             );
@@ -407,6 +532,38 @@ class _AnuncioGanadorModalState extends State<AnuncioGanadorModal> {
           ],
         ),
       ),
+    );
+  }
+}
+
+class _LeyendaCelda extends StatelessWidget {
+  final Color color;
+  final String texto;
+
+  const _LeyendaCelda({
+    required this.color,
+    required this.texto,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          width: 11,
+          height: 11,
+          decoration: BoxDecoration(
+            color: color,
+            borderRadius: BorderRadius.circular(3),
+          ),
+        ),
+        const SizedBox(width: 4),
+        Text(
+          texto,
+          style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
+        ),
+      ],
     );
   }
 }
