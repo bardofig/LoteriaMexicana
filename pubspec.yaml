@@ -1,0 +1,48 @@
+name: loteria_mexicana
+description: "Aplicación profesional de Lotería Mexicana para Android con cantador de voz, reconocimiento de palabras clave, jornadas y reportes PDF."
+publish_to: "none"
+version: 1.0.0+1
+
+environment:
+  sdk: ">=3.0.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+
+  # Persistencia Local y Archivos
+  sqflite: ^2.4.1
+  path_provider: ^2.1.5
+  path: ^1.9.0
+
+  # Voz y Audio
+  flutter_tts: ^4.2.2
+  speech_to_text: ^7.0.0
+  audioplayers: ^6.1.1
+  wakelock_plus: ^1.2.8
+
+  # Generación de Reportes y PDF
+  pdf: ^3.11.2
+  printing: ^5.13.3
+  intl: ^0.20.1
+
+  # UI / UX / Animaciones y Fuentes
+  google_fonts: ^6.2.1
+  flutter_animate: ^4.5.2
+  cupertino_icons: ^1.0.8
+
+dependency_overrides:
+  archive: ^4.5.2
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/images/
+    - assets/sounds/
