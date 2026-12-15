@@ -4,29 +4,37 @@ import 'package:flutter/services.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 import '../../core/app_theme.dart';
 import '../../core/cartas_catalogo.dart';
+import '../../controllers/club_controller.dart';
 import '../../controllers/partida_controller.dart';
 import '../../controllers/jornada_controller.dart';
+import '../../domain/evaluador_ganadores_engine.dart';
 import '../../models/carta_loteria_model.dart';
 import '../../models/jugador_model.dart';
 import '../../models/partida_model.dart';
 import '../../services/cantador_tts_service.dart';
 import '../../services/escucha_voz_service.dart';
 import '../../services/pdf_report_service.dart';
+import '../widgets/anuncio_ganador_modal.dart';
 import '../widgets/carta_loteria_widget.dart';
 import '../dialogs/registro_ganador_dialog.dart';
 import '../widgets/verificacion_loteria_dialog.dart';
 import '../widgets/reporte_ganadores_dialog.dart';
 
-/// Pantalla de juego en vivo para el cantado de cartas de la Lotería.
-/// Equipada con una suite integral de gestos táctiles (Swipe, Tap, Long Press, Drag & Drop).
+/// Pantalla de juego en vivo ("Mesa de Cantado") para la Lotería Mexicana.
+/// Equipada con detección automática en tiempo real, diseño responsive (móvil/tablet/TV)
+/// y suite integral de gestos táctiles (Swipe, Tap, Long Press, Drag & Drop).
 class PartidaScreen extends StatefulWidget {
   final PartidaController controller;
   final JornadaController jornadaController;
+  final ClubController? clubController;
+  final Future<void> Function()? onFinalizarSesionSolicitada;
 
   const PartidaScreen({
     super.key,
     required this.controller,
     required this.jornadaController,
+    this.clubController,
+    this.onFinalizarSesionSolicitada,
   });
 
   @override
@@ -48,7 +56,11 @@ class _PartidaScreenState extends State<PartidaScreen> with WidgetsBindingObserv
       WakelockPlus.enable();
     } catch (_) {}
     widget.controller.addListener(_onPartidaUpdate);
-    _iniciarEscuchaVoz();
+    widget.controller.onGanadoresAutomaticosDetectados = _manejarGanadoresAutomaticos;
+    _sincronizarMotorAutomatico();
+    if (EscuchaVozService.instance.estaActivo) {
+      _iniciarEscuchaVoz();
+    }
 
     // Reanudar automáticamente si la partida ya estaba en curso (al volver a la pantalla)
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -58,6 +70,89 @@ class _PartidaScreenState extends State<PartidaScreen> with WidgetsBindingObserv
         widget.controller.reanudar();
       }
     });
+  }
+
+  void _sincronizarMotorAutomatico() {
+    final clubCtrl = widget.clubController;
+    if (clubCtrl == null) return;
+    final sociosMap = {
+      for (final j in widget.jornadaController.jugadores) j.id: j,
+    };
+    widget.controller.configurarMotorAutomatico(
+      reglasActivas: clubCtrl.reglasActivas,
+      tablasActivas: clubCtrl.tablasActivas,
+      sociosPorId: sociosMap,
+      autoReanudarSegundos: clubCtrl.club.autoReanudarSegundos,
+    );
+  }
+
+  Future<void> _manejarGanadoresAutomaticos(
+    ResultadoEvaluacionCarta resultado,
+  ) async {
+    if (!mounted) return;
+    await widget.jornadaController.recargarDatosJornada();
+    if (!mounted) return;
+
+    final accion = await showDialog<AccionPostGanador>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => AnuncioGanadorModal(
+        resultado: resultado,
+        cartasCantadas: widget.controller.cartasCantadas.toSet(),
+        autoReanudarSegundos: widget.controller.autoReanudarSegundos,
+      ),
+    );
+
+    if (!mounted) return;
+
+    switch (accion) {
+      case AccionPostGanador.continuarPartida:
+        widget.controller.reanudar();
+        break;
+      case AccionPostGanador.siguientePartida:
+        await _iniciarSiguientePartida();
+        break;
+      case AccionPostGanador.finalizarSesion:
+        Navigator.of(context).pop();
+        if (widget.onFinalizarSesionSolicitada != null) {
+          await widget.onFinalizarSesionSolicitada!();
+        }
+        break;
+      case null:
+        break;
+    }
+  }
+
+  Future<void> _iniciarSiguientePartida() async {
+    final j = widget.jornadaController.jornadaActual;
+    if (j == null) return;
+    await widget.jornadaController.recargarDatosJornada();
+    final nuevoNum = widget.jornadaController.partidas.length + 1;
+    final nuevaCtrl = PartidaController(
+      jornadaId: j.id,
+      numeroPartida: nuevoNum,
+      velocidadInicial: widget.clubController?.club.velocidadDefaultSegundos ??
+          widget.controller.velocidadSegundos,
+    );
+    nuevaCtrl.setIncluirCopla(
+      widget.clubController?.club.incluirCoplaDefault ??
+          widget.controller.incluirCopla,
+    );
+    await nuevaCtrl.inicializarPartida();
+    await widget.jornadaController.recargarDatosJornada();
+
+    if (!mounted) return;
+    Navigator.pushReplacement(
+      context,
+      MaterialPageRoute(
+        builder: (_) => PartidaScreen(
+          controller: nuevaCtrl,
+          jornadaController: widget.jornadaController,
+          clubController: widget.clubController,
+          onFinalizarSesionSolicitada: widget.onFinalizarSesionSolicitada,
+        ),
+      ),
+    );
   }
 
   @override
@@ -350,6 +445,7 @@ class _PartidaScreenState extends State<PartidaScreen> with WidgetsBindingObserv
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    widget.controller.onGanadoresAutomaticosDetectados = null;
     if (widget.controller.estado == EstadoPartida.cantando) {
       widget.controller.pausar();
     }
@@ -644,19 +740,32 @@ class _PartidaScreenState extends State<PartidaScreen> with WidgetsBindingObserv
               EscuchaVozService.instance.estaActivo ? Icons.mic : Icons.mic_off,
               color: EscuchaVozService.instance.estaActivo ? AppTheme.verdeBandera : Colors.white60,
             ),
-            tooltip: 'Micrófono continuo independiente (toca para reiniciar)',
+            tooltip: 'Control por voz opcional (toca para activar/desactivar)',
             onPressed: () async {
               HapticFeedback.lightImpact();
-              await EscuchaVozService.instance.forzarReinicioEscucha();
-              if (mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(
-                    content: Text('Micrófono reactivado y listo para escuchar.'),
-                    duration: Duration(seconds: 2),
-                    backgroundColor: AppTheme.verdeBandera,
-                  ),
-                );
-                setState(() {});
+              if (EscuchaVozService.instance.estaActivo) {
+                await EscuchaVozService.instance.detenerEscucha();
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('Micrófono desactivado (modo 100% offline).'),
+                      duration: Duration(seconds: 2),
+                    ),
+                  );
+                  setState(() {});
+                }
+              } else {
+                _iniciarEscuchaVoz();
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('Micrófono de voz activado.'),
+                      duration: Duration(seconds: 2),
+                      backgroundColor: AppTheme.verdeBandera,
+                    ),
+                  );
+                  setState(() {});
+                }
               }
             },
           ),
@@ -687,7 +796,17 @@ class _PartidaScreenState extends State<PartidaScreen> with WidgetsBindingObserv
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Text('Cartas: ${c.cartasCantadas.length} / 54', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('Cartas: ${c.cartasCantadas.length} / 54', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                      if (c.tablasActivas.isNotEmpty)
+                        Text(
+                          'Vigilando ${c.tablasActivas.length} tablas activas',
+                          style: const TextStyle(fontSize: 11, color: AppTheme.verdeBandera, fontWeight: FontWeight.w600),
+                        ),
+                    ],
+                  ),
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                     decoration: BoxDecoration(color: _colorEstado(c.estado), borderRadius: BorderRadius.circular(12)),
@@ -788,48 +907,55 @@ class _PartidaScreenState extends State<PartidaScreen> with WidgetsBindingObserv
                       }
                     },
                     child: Center(
-                      child: c.estado == EstadoPartida.noIniciada
-                          ? Column(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                const Icon(Icons.style, size: 80, color: AppTheme.rosaMexicano),
-                                const SizedBox(height: 16),
-                                const Text('¡Baraja Lista y Mezclada!', style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
-                                const SizedBox(height: 8),
-                                const Text('Presiona o di "¡Se va y se corre!" para arrancar', style: TextStyle(color: Colors.grey)),
-                                const SizedBox(height: 24),
-                                ElevatedButton.icon(
-                                  style: ElevatedButton.styleFrom(
-                                    backgroundColor: AppTheme.verdeBandera,
-                                    padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 16),
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: c.estado == EstadoPartida.noIniciada
+                            ? Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  const Icon(Icons.style, size: 80, color: AppTheme.rosaMexicano),
+                                  const SizedBox(height: 16),
+                                  const Text('¡Baraja Lista y Mezclada!', style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
+                                  const SizedBox(height: 8),
+                                  const Text('Presiona o di "¡Se va y se corre!" para arrancar', style: TextStyle(color: Colors.grey)),
+                                  const SizedBox(height: 24),
+                                  ElevatedButton.icon(
+                                    style: ElevatedButton.styleFrom(
+                                      backgroundColor: AppTheme.verdeBandera,
+                                      padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 16),
+                                    ),
+                                    icon: const Icon(Icons.play_arrow, color: Colors.white, size: 28),
+                                    label: const Text('¡SE VA Y SE CORRE!', style: TextStyle(fontSize: 18, color: Colors.white, fontWeight: FontWeight.bold)),
+                                    onPressed: () => c.comenzarPartida(),
                                   ),
-                                  icon: const Icon(Icons.play_arrow, color: Colors.white, size: 28),
-                                  label: const Text('¡SE VA Y SE CORRE!', style: TextStyle(fontSize: 18, color: Colors.white, fontWeight: FontWeight.bold)),
-                                  onPressed: () => c.comenzarPartida(),
-                                ),
-                              ],
-                            )
-                          : cartaMostrada != null
-                              ? AnimatedContainer(
-                                  duration: const Duration(milliseconds: 300),
-                                  curve: Curves.easeInOut,
-                                  decoration: BoxDecoration(
-                                    border: isHovered ? Border.all(color: AppTheme.amarilloCempasuchil, width: 4) : null,
-                                    borderRadius: BorderRadius.circular(esPantallaCompleta ? 24 : 20),
-                                  ),
-                                  padding: EdgeInsets.symmetric(
-                                    horizontal: esPantallaCompleta ? 12 : 24,
-                                    vertical: esPantallaCompleta ? 8 : 12,
-                                  ),
-                                  child: CartaLoteriaWidget(
-                                    carta: cartaMostrada,
-                                    width: 230,
-                                    height: 340,
-                                    mostrarCopla: true,
-                                    esPantallaCompleta: false,
-                                  ),
-                                )
-                              : const CircularProgressIndicator(),
+                                ],
+                              )
+                            : cartaMostrada != null
+                                ? AnimatedContainer(
+                                    duration: const Duration(milliseconds: 300),
+                                    curve: Curves.easeInOut,
+                                    decoration: BoxDecoration(
+                                      border: isHovered ? Border.all(color: AppTheme.amarilloCempasuchil, width: 4) : null,
+                                      borderRadius: BorderRadius.circular(esPantallaCompleta ? 24 : 20),
+                                    ),
+                                    padding: EdgeInsets.symmetric(
+                                      horizontal: esPantallaCompleta ? 12 : 24,
+                                      vertical: esPantallaCompleta ? 8 : 12,
+                                    ),
+                                    child: AnimatedSwitcher(
+                                      duration: const Duration(milliseconds: 280),
+                                      child: CartaLoteriaWidget(
+                                        key: ValueKey(cartaMostrada.numero),
+                                        carta: cartaMostrada,
+                                        width: 230,
+                                        height: 340,
+                                        mostrarCopla: true,
+                                        esPantallaCompleta: false,
+                                      ),
+                                    ),
+                                  )
+                                : const CircularProgressIndicator(),
+                      ),
                     ),
                   );
                 },
@@ -920,13 +1046,13 @@ class _PartidaScreenState extends State<PartidaScreen> with WidgetsBindingObserv
                           children: [
                             const Icon(Icons.speed, size: 20, color: AppTheme.rosaMexicano),
                             const SizedBox(width: 8),
-                            Text('Velocidad: ${c.velocidadSegundos.toStringAsFixed(1)}s', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                            Text('Ritmo: ${c.velocidadSegundos.toStringAsFixed(1)}s', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
                             Expanded(
                               child: Slider(
-                                value: c.velocidadSegundos,
-                                min: 1.5,
-                                max: 8.0,
-                                divisions: 13,
+                                value: c.velocidadSegundos.clamp(2.0, 15.0),
+                                min: 2.0,
+                                max: 15.0,
+                                divisions: 26,
                                 activeColor: AppTheme.rosaMexicano,
                                 label: '${c.velocidadSegundos.toStringAsFixed(1)}s',
                                 onChanged: (val) => c.setVelocidad(val),
@@ -934,46 +1060,87 @@ class _PartidaScreenState extends State<PartidaScreen> with WidgetsBindingObserv
                             ),
                           ],
                         ),
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                          children: [
-                            OutlinedButton.icon(
-                              style: OutlinedButton.styleFrom(foregroundColor: AppTheme.azulAnil, side: const BorderSide(color: AppTheme.azulAnil)),
-                              icon: const Icon(Icons.replay, size: 18),
-                              label: const Text('Repetir'),
-                              onPressed: c.cartasCantadas.isEmpty ? null : () => c.repetirUltimasCartas(cantidad: 1),
-                            ),
-                            if (c.estado == EstadoPartida.cantando)
-                              ElevatedButton.icon(
-                                style: ElevatedButton.styleFrom(backgroundColor: AppTheme.amarilloCempasuchil),
-                                icon: const Icon(Icons.pause, color: Colors.black87),
-                                label: const Text('Pausar', style: TextStyle(color: Colors.black87)),
-                                onPressed: () => c.pausar(),
-                              )
-                            else if (c.estado == EstadoPartida.pausada || c.estado == EstadoPartida.intermedio)
-                              ElevatedButton.icon(
-                                style: ElevatedButton.styleFrom(backgroundColor: AppTheme.verdeBandera),
-                                icon: const Icon(Icons.play_arrow, color: Colors.white),
-                                label: const Text('Reanudar', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
-                                onPressed: () => c.reanudar(),
+                        if (c.estado == EstadoPartida.finalizada) ...[
+                          const SizedBox(height: 6),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: ElevatedButton.icon(
+                                  style: ElevatedButton.styleFrom(backgroundColor: AppTheme.verdeBandera),
+                                  icon: const Icon(Icons.replay, color: Colors.white),
+                                  label: const Text('Siguiente Partida', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                                  onPressed: _iniciarSiguientePartida,
+                                ),
                               ),
-                            IconButton(
-                              tooltip: 'Intermedio de Convivencia',
-                              icon: const Icon(Icons.restaurant, color: Colors.orange),
-                              onPressed: () => c.pausar(esIntermedio: true),
-                            ),
-                            ElevatedButton.icon(
-                              style: ElevatedButton.styleFrom(backgroundColor: AppTheme.rosaMexicano),
-                              icon: const Icon(Icons.emoji_events, color: Colors.white, size: 18),
-                              label: const Text('¡Premio!', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
-                              onPressed: () {
-                                HapticFeedback.heavyImpact();
-                                c.pausar();
-                                _mostrarDialogoRegistroGanador();
-                              },
-                            ),
-                          ],
-                        ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: OutlinedButton.icon(
+                                  style: OutlinedButton.styleFrom(
+                                    foregroundColor: AppTheme.rosaMexicano,
+                                    side: const BorderSide(color: AppTheme.rosaMexicano),
+                                  ),
+                                  icon: const Icon(Icons.picture_as_pdf),
+                                  label: const Text('Finalizar Sesión'),
+                                  onPressed: () async {
+                                    Navigator.of(context).pop();
+                                    if (widget.onFinalizarSesionSolicitada != null) {
+                                      await widget.onFinalizarSesionSolicitada!();
+                                    }
+                                  },
+                                ),
+                              ),
+                            ],
+                          ),
+                        ] else
+                          Wrap(
+                            alignment: WrapAlignment.spaceEvenly,
+                            spacing: 6,
+                            runSpacing: 6,
+                            children: [
+                              OutlinedButton.icon(
+                                style: OutlinedButton.styleFrom(foregroundColor: AppTheme.azulAnil, side: const BorderSide(color: AppTheme.azulAnil)),
+                                icon: const Icon(Icons.replay, size: 18),
+                                label: const Text('Repetir'),
+                                onPressed: c.cartasCantadas.isEmpty ? null : () => c.repetirUltimasCartas(cantidad: 1),
+                              ),
+                              if (c.estado == EstadoPartida.cantando)
+                                ElevatedButton.icon(
+                                  style: ElevatedButton.styleFrom(backgroundColor: AppTheme.amarilloCempasuchil),
+                                  icon: const Icon(Icons.pause, color: Colors.black87),
+                                  label: const Text('Pausar', style: TextStyle(color: Colors.black87)),
+                                  onPressed: () => c.pausar(),
+                                )
+                              else if (c.estado == EstadoPartida.pausada || c.estado == EstadoPartida.intermedio)
+                                ElevatedButton.icon(
+                                  style: ElevatedButton.styleFrom(backgroundColor: AppTheme.verdeBandera),
+                                  icon: const Icon(Icons.play_arrow, color: Colors.white),
+                                  label: const Text('Reanudar', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                                  onPressed: () => c.reanudar(),
+                                ),
+                              if (c.estado != EstadoPartida.cantando)
+                                OutlinedButton.icon(
+                                  style: OutlinedButton.styleFrom(foregroundColor: AppTheme.verdeBandera, side: const BorderSide(color: AppTheme.verdeBandera)),
+                                  icon: const Icon(Icons.skip_next, size: 18),
+                                  label: const Text('Siguiente'),
+                                  onPressed: () => c.avanzarManual(),
+                                ),
+                              IconButton(
+                                tooltip: 'Intermedio de Convivencia',
+                                icon: const Icon(Icons.restaurant, color: Colors.orange),
+                                onPressed: () => c.pausar(esIntermedio: true),
+                              ),
+                              ElevatedButton.icon(
+                                style: ElevatedButton.styleFrom(backgroundColor: AppTheme.rosaMexicano),
+                                icon: const Icon(Icons.emoji_events, color: Colors.white, size: 18),
+                                label: const Text('¡Premio!', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                                onPressed: () {
+                                  HapticFeedback.heavyImpact();
+                                  c.pausar();
+                                  _mostrarDialogoRegistroGanador();
+                                },
+                              ),
+                            ],
+                          ),
                       ],
                     ),
                   ),
@@ -1146,17 +1313,26 @@ class _PartidaScreenState extends State<PartidaScreen> with WidgetsBindingObserv
 
   /// Marcador interactivo y visual de premios obtenidos vs pendientes.
   Widget _buildMarcadorPremios(PartidaController c, {bool esInmersiva = false}) {
-    const premiosLista = [
-      {'tipo': 'centro', 'nombre': 'Centro'},
-      {'tipo': 'cuatro_esquinas', 'nombre': '4 Esquinas'},
-      {'tipo': 'siete', 'nombre': 'Siete'},
-      {'tipo': 'loteria', 'nombre': 'Lotería'},
-    ];
+    final premiosLista = c.reglasActivas.isNotEmpty
+        ? c.reglasActivas
+            .map((r) => {'tipo': r.codigo, 'nombre': r.nombre, 'reglaId': r.id})
+            .toList()
+        : const [
+            {'tipo': 'centro', 'nombre': 'Centro', 'reglaId': ''},
+            {'tipo': 'cuatro_esquinas', 'nombre': '4 Esquinas', 'reglaId': ''},
+            {'tipo': 'siete', 'nombre': 'Siete', 'reglaId': ''},
+            {'tipo': 'loteria', 'nombre': 'Lotería', 'reglaId': ''},
+          ];
 
     final chips = premiosLista.map((item) {
       final tipo = item['tipo']!;
       final nombre = item['nombre']!;
-      final ganadores = c.ganadoresRegistrados.where((g) => g.tipoPremio == tipo).toList();
+      final reglaId = item['reglaId']!;
+      final ganadores = c.ganadoresRegistrados
+          .where((g) =>
+              (reglaId.isNotEmpty && g.reglaPremioId == reglaId) ||
+              g.tipoPremio == tipo)
+          .toList();
       final bool ganado = ganadores.isNotEmpty;
 
       if (ganado) {

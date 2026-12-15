@@ -1,12 +1,18 @@
+import 'dart:io';
 import 'dart:typed_data';
 import 'package:intl/intl.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
+import '../models/club_config_model.dart';
 import '../models/jornada_model.dart';
 import '../models/partida_model.dart';
 import '../models/premio_ganador_model.dart';
+import '../models/regla_premio_model.dart';
 import '../models/jugador_model.dart';
+import '../models/tabla_loteria_model.dart';
 import '../core/cartas_catalogo.dart';
 
 /// Servicio de generación y previsualización de reportes oficiales en formato PDF.
@@ -19,18 +25,68 @@ class PdfReportService {
     required List<PartidaModel> partidas,
     required List<PremioGanadorModel> premios,
     required List<JugadorModel> jugadores,
+    ClubConfigModel? club,
+    List<ReglaPremioModel>? reglas,
   }) async {
     final pdfBytes = await generarPdfJornada(
       jornada: jornada,
       partidas: partidas,
       premios: premios,
       jugadores: jugadores,
+      club: club,
+      reglas: reglas,
     );
 
     await Printing.layoutPdf(
       onLayout: (PdfPageFormat format) async => pdfBytes,
-      name: 'Reporte_Jornada_${jornada.titulo.replaceAll(' ', '_')}.pdf',
+      name: 'Reporte_Sesion_${jornada.titulo.replaceAll(' ', '_')}.pdf',
     );
+  }
+
+  /// Guarda un PDF localmente en la carpeta de Descargas (o Documentos si no está disponible)
+  /// funcionando 100% offline y retorna la ruta final del archivo.
+  static Future<String> guardarPdfEnDescargas(
+    Uint8List pdfBytes,
+    String nombreArchivo,
+  ) async {
+    final limpio = nombreArchivo.replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_');
+    final nombreFinal = limpio.endsWith('.pdf') ? limpio : '$limpio.pdf';
+
+    final candidatos = <Directory>[];
+    if (Platform.isAndroid) {
+      candidatos.add(Directory('/storage/emulated/0/Download'));
+      try {
+        final extDirs = await getExternalStorageDirectories(
+          type: StorageDirectory.downloads,
+        );
+        if (extDirs != null) candidatos.addAll(extDirs);
+      } catch (_) {}
+    }
+
+    for (final dir in candidatos) {
+      try {
+        if (await dir.exists()) {
+          final archivo = File(p.join(dir.path, nombreFinal));
+          await archivo.writeAsBytes(pdfBytes, flush: true);
+          return archivo.path;
+        }
+      } catch (_) {}
+    }
+
+    final docs = await getApplicationDocumentsDirectory();
+    final archivoFallback = File(p.join(docs.path, nombreFinal));
+    await archivoFallback.writeAsBytes(pdfBytes, flush: true);
+    return archivoFallback.path;
+  }
+
+  /// Abre el ShareSheet nativo para compartir el PDF por WhatsApp, correo, etc.
+  static Future<void> compartirPdf(
+    Uint8List pdfBytes,
+    String nombreArchivo,
+  ) async {
+    final limpio = nombreArchivo.replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_');
+    final nombreFinal = limpio.endsWith('.pdf') ? limpio : '$limpio.pdf';
+    await Printing.sharePdf(bytes: pdfBytes, filename: nombreFinal);
   }
 
   /// Genera y abre el visor/impresión de PDF para una Partida individual.
@@ -49,37 +105,37 @@ class PdfReportService {
     );
   }
 
-  /// Construye el documento PDF oficial de la Jornada.
+  /// Construye el documento PDF oficial de la Jornada / Sesión del Club.
   static Future<Uint8List> generarPdfJornada({
     required JornadaModel jornada,
     required List<PartidaModel> partidas,
     required List<PremioGanadorModel> premios,
     required List<JugadorModel> jugadores,
+    ClubConfigModel? club,
+    List<ReglaPremioModel>? reglas,
   }) async {
     final doc = pw.Document();
 
-    // Estadísticas agrupadas por jugador
-    final Map<String, Map<String, int>> conteoPremios = {};
-    for (final premio in premios) {
-      conteoPremios.putIfAbsent(premio.nombreJugador, () => {
-        'loteria': 0,
-        'siete': 0,
-        'cuatro_esquinas': 0,
-        'centro': 0,
-        'total': 0,
-      });
-      final key = premio.tipoPremio;
-      conteoPremios[premio.nombreJugador]![key] = (conteoPremios[premio.nombreJugador]![key] ?? 0) + 1;
-      conteoPremios[premio.nombreJugador]!['total'] = (conteoPremios[premio.nombreJugador]!['total'] ?? 0) + 1;
+    pw.MemoryImage? logoImg;
+    if (club?.logoPath != null && File(club!.logoPath!).existsSync()) {
+      logoImg = pw.MemoryImage(await File(club.logoPath!).readAsBytes());
     }
 
-    // Ordenar por total de loterías ganadas y luego total
-    final ranking = conteoPremios.entries.toList()
-      ..sort((a, b) {
-        final compLoteria = (b.value['loteria'] ?? 0).compareTo(a.value['loteria'] ?? 0);
-        if (compLoteria != 0) return compLoteria;
-        return (b.value['total'] ?? 0).compareTo(a.value['total'] ?? 0);
-      });
+    final mapaPartidaNum = <String, int>{
+      for (final part in partidas) part.id: part.numeroPartida,
+    };
+
+    // Agrupar premios por jugador y contar dinámicamente por nombre de premio
+    final Map<String, List<PremioGanadorModel>> premiosPorJugador = {};
+    for (final p in premios) {
+      premiosPorJugador.putIfAbsent(p.nombreJugador, () => []).add(p);
+    }
+
+    final ranking = premiosPorJugador.entries.toList()
+      ..sort((a, b) => b.value.length.compareTo(a.value.length));
+
+    final tituloClub = club?.nombre ?? 'CLUB DE LOTERÍA MEXICANA';
+    final ubicacionClub = club?.ubicacion ?? '';
 
     doc.addPage(
       pw.MultiPage(
@@ -87,7 +143,7 @@ class PdfReportService {
         margin: const pw.EdgeInsets.all(32),
         build: (pw.Context context) {
           return [
-            // Cabecera Folclórica
+            // Cabecera del Club y Sesión
             pw.Container(
               padding: const pw.EdgeInsets.all(16),
               decoration: pw.BoxDecoration(
@@ -97,43 +153,73 @@ class PdfReportService {
               child: pw.Row(
                 mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
                 children: [
-                  pw.Column(
-                    crossAxisAlignment: pw.CrossAxisAlignment.start,
-                    children: [
-                      pw.Text(
-                        'LOTERÍA MEXICANA TRADICIONAL',
-                        style: pw.TextStyle(
-                          color: PdfColors.white,
-                          fontSize: 18,
-                          fontWeight: pw.FontWeight.bold,
+                  pw.Expanded(
+                    child: pw.Row(
+                      children: [
+                        if (logoImg != null) ...[
+                          pw.Container(
+                            width: 46,
+                            height: 46,
+                            decoration: pw.BoxDecoration(
+                              shape: pw.BoxShape.circle,
+                              image: pw.DecorationImage(
+                                image: logoImg,
+                                fit: pw.BoxFit.cover,
+                              ),
+                            ),
+                          ),
+                          pw.SizedBox(width: 12),
+                        ],
+                        pw.Expanded(
+                          child: pw.Column(
+                            crossAxisAlignment: pw.CrossAxisAlignment.start,
+                            children: [
+                              pw.Text(
+                                tituloClub.toUpperCase(),
+                                style: pw.TextStyle(
+                                  color: PdfColors.white,
+                                  fontSize: 17,
+                                  fontWeight: pw.FontWeight.bold,
+                                ),
+                              ),
+                              if (ubicacionClub.isNotEmpty)
+                                pw.Text(
+                                  ubicacionClub,
+                                  style: const pw.TextStyle(
+                                    color: PdfColors.white,
+                                    fontSize: 10,
+                                  ),
+                                ),
+                              pw.SizedBox(height: 3),
+                              pw.Text(
+                                'RESUMEN OFICIAL DE SESIÓN DE LOTERÍA',
+                                style: pw.TextStyle(
+                                  color: PdfColor.fromHex('#FFB300'),
+                                  fontSize: 11,
+                                  fontWeight: pw.FontWeight.bold,
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
-                      ),
-                      pw.SizedBox(height: 4),
-                      pw.Text(
-                        'INFORME OFICIAL DE JORNADA',
-                        style: pw.TextStyle(
-                          color: PdfColor.fromHex('#FFB300'),
-                          fontSize: 13,
-                          fontWeight: pw.FontWeight.bold,
-                        ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                   pw.Column(
                     crossAxisAlignment: pw.CrossAxisAlignment.end,
                     children: [
                       pw.Text(
-                        'Jornada: ${jornada.titulo}',
-                        style: pw.TextStyle(color: PdfColors.white, fontSize: 11),
+                        'Sesión: ${jornada.titulo}',
+                        style: pw.TextStyle(color: PdfColors.white, fontSize: 10, fontWeight: pw.FontWeight.bold),
                       ),
                       pw.Text(
                         'Inicio: ${_dateFormat.format(jornada.fechaInicio)}',
-                        style: pw.TextStyle(color: PdfColors.white, fontSize: 10),
+                        style: const pw.TextStyle(color: PdfColors.white, fontSize: 9),
                       ),
                       if (jornada.fechaFin != null)
                         pw.Text(
                           'Fin: ${_dateFormat.format(jornada.fechaFin!)}',
-                          style: pw.TextStyle(color: PdfColors.white, fontSize: 10),
+                          style: const pw.TextStyle(color: PdfColors.white, fontSize: 9),
                         ),
                     ],
                   ),
@@ -148,66 +234,87 @@ class PdfReportService {
               children: [
                 _buildMetricCard('Partidas Jugadas', '${partidas.length}'),
                 _buildMetricCard('Total Premios', '${premios.length}'),
-                _buildMetricCard('Loterías Cantadas', '${premios.where((p) => p.tipoPremio == 'loteria').length}'),
-                _buildMetricCard('Jugadores Activos', '${ranking.length}'),
+                _buildMetricCard('Socios Registrados', '${jugadores.length}'),
+                _buildMetricCard('Ganadores Distintos', '${ranking.length}'),
               ],
             ),
             pw.SizedBox(height: 20),
 
-            // Tabla de Posiciones y Ganadores
+            // Resumen de Premios por Socio / Jugador
             pw.Text(
-              'TABLA GENERAL DE GANADORES (RANKING)',
+              'RESUMEN DE PREMIOS POR JUGADOR / SOCIO',
               style: pw.TextStyle(
-                fontSize: 14,
+                fontSize: 13,
                 fontWeight: pw.FontWeight.bold,
                 color: PdfColor.fromHex('#006847'),
               ),
             ),
             pw.SizedBox(height: 8),
 
-            pw.Table(
-              border: pw.TableBorder.all(color: PdfColors.grey300),
-              children: [
-                // Header
-                pw.TableRow(
-                  decoration: pw.BoxDecoration(color: PdfColor.fromHex('#F7F5F0')),
-                  children: [
-                    _cellHeader('Pos'),
-                    _cellHeader('Jugador'),
-                    _cellHeader('Loterías'),
-                    _cellHeader('Siete'),
-                    _cellHeader('4 Esquinas'),
-                    _cellHeader('Centritos'),
-                    _cellHeader('Total'),
-                  ],
-                ),
-                // Filas
-                ...ranking.asMap().entries.map((entry) {
-                  final pos = entry.key + 1;
-                  final nombre = entry.value.key;
-                  final stats = entry.value.value;
-                  return pw.TableRow(
+            if (ranking.isEmpty)
+              pw.Text(
+                'No se registraron premios en esta sesión.',
+                style: const pw.TextStyle(fontSize: 10, color: PdfColors.grey600),
+              )
+            else
+              pw.Table(
+                border: pw.TableBorder.all(color: PdfColors.grey300),
+                columnWidths: {
+                  0: const pw.FixedColumnWidth(34),
+                  1: const pw.FlexColumnWidth(2.2),
+                  2: const pw.FlexColumnWidth(3.6),
+                  3: const pw.FixedColumnWidth(48),
+                },
+                children: [
+                  pw.TableRow(
+                    decoration: pw.BoxDecoration(color: PdfColor.fromHex('#F7F5F0')),
                     children: [
-                      _cellText('#$pos', align: pw.TextAlign.center),
-                      _cellText(nombre, isBold: pos <= 3),
-                      _cellText('${stats['loteria']}', align: pw.TextAlign.center),
-                      _cellText('${stats['siete']}', align: pw.TextAlign.center),
-                      _cellText('${stats['cuatro_esquinas']}', align: pw.TextAlign.center),
-                      _cellText('${stats['centro']}', align: pw.TextAlign.center),
-                      _cellText('${stats['total']}', align: pw.TextAlign.center, isBold: true),
+                      _cellHeader('Pos'),
+                      _cellHeader('Socio / Jugador'),
+                      _cellHeader('Detalle de Premios y Partidas'),
+                      _cellHeader('Total'),
                     ],
-                  );
-                }),
-              ],
-            ),
+                  ),
+                  ...ranking.asMap().entries.map((entry) {
+                    final pos = entry.key + 1;
+                    final nombre = entry.value.key;
+                    final lista = entry.value.value;
 
-            pw.SizedBox(height: 24),
+                    final conteoPorTipo = <String, int>{};
+                    final detallePartidas = <String>[];
+                    for (final p in lista) {
+                      final tit = p.tituloPremio;
+                      conteoPorTipo[tit] = (conteoPorTipo[tit] ?? 0) + 1;
+                      final numPart = mapaPartidaNum[p.partidaId];
+                      final tablaInfo = p.numeroTabla != null ? ' (T#${p.numeroTabla})' : '';
+                      detallePartidas.add(
+                        '${numPart != null ? "P$numPart" : "Partida"}: $tit$tablaInfo',
+                      );
+                    }
 
-            // Desglose de Premios por Partida
+                    final resumenConteo = conteoPorTipo.entries
+                        .map((e) => '${e.value} ${e.key}')
+                        .join(', ');
+
+                    return pw.TableRow(
+                      children: [
+                        _cellText('#$pos', align: pw.TextAlign.center),
+                        _cellText(nombre, isBold: pos <= 3),
+                        _cellText('$resumenConteo\n${detallePartidas.join(' • ')}'),
+                        _cellText('${lista.length}', align: pw.TextAlign.center, isBold: true),
+                      ],
+                    );
+                  }),
+                ],
+              ),
+
+            pw.SizedBox(height: 22),
+
+            // Desglose Cronológico por Partida
             pw.Text(
-              'HISTORIAL DE PREMIOS POR PARTIDA',
+              'DESGLOSE CRONOLÓGICO POR PARTIDA',
               style: pw.TextStyle(
-                fontSize: 14,
+                fontSize: 13,
                 fontWeight: pw.FontWeight.bold,
                 color: PdfColor.fromHex('#006847'),
               ),
@@ -222,26 +329,29 @@ class PdfReportService {
                   children: [
                     _cellHeader('Partida'),
                     _cellHeader('Premio'),
-                    _cellHeader('Ganador'),
+                    _cellHeader('Socio Ganador'),
+                    _cellHeader('Tabla'),
                     _cellHeader('Carta de Corte'),
                     _cellHeader('Hora'),
                   ],
                 ),
                 ...premios.map((p) {
+                  final numPart = mapaPartidaNum[p.partidaId];
                   return pw.TableRow(
                     children: [
-                      _cellText('Partida ${p.partidaId.substring(p.partidaId.lastIndexOf('_') + 1)}'),
-                      _cellText(_nombrePremio(p.tipoPremio), isBold: p.tipoPremio == 'loteria'),
+                      _cellText(numPart != null ? '#$numPart' : '-', align: pw.TextAlign.center),
+                      _cellText(p.tituloPremio, isBold: p.tipoPremio == 'loteria'),
                       _cellText(p.nombreJugador),
+                      _cellText(p.numeroTabla != null ? '#${p.numeroTabla}' : '-', align: pw.TextAlign.center),
                       _cellText('#${p.cartaCorteNumero} ${p.cartaCorteNombre}'),
-                      _cellText(_dateFormat.format(p.fechaHora)),
+                      _cellText(DateFormat('HH:mm').format(p.fechaHora), align: pw.TextAlign.center),
                     ],
                   );
                 }),
               ],
             ),
 
-            pw.SizedBox(height: 30),
+            pw.SizedBox(height: 28),
 
             // Firma de conformidad
             pw.Row(
@@ -251,14 +361,14 @@ class PdfReportService {
                   children: [
                     pw.Container(width: 150, height: 1, color: PdfColors.black),
                     pw.SizedBox(height: 4),
-                    pw.Text('Firma del Cantador / Árbitro', style: const pw.TextStyle(fontSize: 10)),
+                    pw.Text('Cantador / Operador del Club', style: const pw.TextStyle(fontSize: 10)),
                   ],
                 ),
                 pw.Column(
                   children: [
                     pw.Container(width: 150, height: 1, color: PdfColors.black),
                     pw.SizedBox(height: 4),
-                    pw.Text('Representante de Jugadores', style: const pw.TextStyle(fontSize: 10)),
+                    pw.Text('Representante de Socios', style: const pw.TextStyle(fontSize: 10)),
                   ],
                 ),
               ],
@@ -497,21 +607,154 @@ class PdfReportService {
     }
   }
 
+  /// Genera y muestra el Reglamento de Premios del Club en PDF.
+  static Future<void> imprimirReglamentoClub({
+    required ClubConfigModel club,
+    required List<ReglaPremioModel> reglas,
+  }) async {
+    final bytes = await generarPdfReglamentoClub(club: club, reglas: reglas);
+    await Printing.layoutPdf(
+      onLayout: (PdfPageFormat format) async => bytes,
+      name: 'Reglamento_${club.nombre.replaceAll(' ', '_')}.pdf',
+    );
+  }
+
+  /// Construye el PDF del catálogo de reglas 4x4 configuradas del Club.
+  static Future<Uint8List> generarPdfReglamentoClub({
+    required ClubConfigModel club,
+    required List<ReglaPremioModel> reglas,
+  }) async {
+    final doc = pw.Document();
+    pw.MemoryImage? logoImg;
+    if (club.logoPath != null && File(club.logoPath!).existsSync()) {
+      logoImg = pw.MemoryImage(await File(club.logoPath!).readAsBytes());
+    }
+
+    doc.addPage(
+      pw.MultiPage(
+        pageFormat: PdfPageFormat.letter,
+        margin: const pw.EdgeInsets.all(32),
+        build: (context) => [
+          pw.Container(
+            padding: const pw.EdgeInsets.all(16),
+            decoration: pw.BoxDecoration(
+              color: PdfColor.fromHex('#E4007C'),
+              borderRadius: const pw.BorderRadius.all(pw.Radius.circular(12)),
+            ),
+            child: pw.Row(
+              children: [
+                if (logoImg != null) ...[
+                  pw.Container(
+                    width: 48,
+                    height: 48,
+                    decoration: pw.BoxDecoration(
+                      shape: pw.BoxShape.circle,
+                      image: pw.DecorationImage(image: logoImg, fit: pw.BoxFit.cover),
+                    ),
+                  ),
+                  pw.SizedBox(width: 12),
+                ],
+                pw.Expanded(
+                  child: pw.Column(
+                    crossAxisAlignment: pw.CrossAxisAlignment.start,
+                    children: [
+                      pw.Text(
+                        club.nombre.toUpperCase(),
+                        style: pw.TextStyle(
+                          color: PdfColors.white,
+                          fontSize: 18,
+                          fontWeight: pw.FontWeight.bold,
+                        ),
+                      ),
+                      pw.Text(
+                        '${club.ubicacion}  •  REGLAMENTO OFICIAL DE PREMIOS',
+                        style: pw.TextStyle(
+                          color: PdfColor.fromHex('#FFB300'),
+                          fontSize: 11,
+                          fontWeight: pw.FontWeight.bold,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          pw.SizedBox(height: 16),
+          pw.Table(
+            border: pw.TableBorder.all(color: PdfColors.grey300),
+            children: [
+              pw.TableRow(
+                decoration: pw.BoxDecoration(color: PdfColor.fromHex('#F7F5F0')),
+                children: [
+                  _cellHeader('Orden'),
+                  _cellHeader('Patrón 4x4'),
+                  _cellHeader('Premio'),
+                  _cellHeader('Canto'),
+                  _cellHeader('Estado'),
+                ],
+              ),
+              ...reglas.map((r) {
+                final color = PdfColor.fromHex(r.colorHex);
+                return pw.TableRow(
+                  children: [
+                    _cellText('#${r.ordenPrioridad}', align: pw.TextAlign.center),
+                    pw.Padding(
+                      padding: const pw.EdgeInsets.all(6),
+                      child: pw.Center(
+                        child: pw.SizedBox(
+                          width: 36,
+                          height: 36,
+                          child: pw.GridView(
+                            crossAxisCount: 4,
+                            crossAxisSpacing: 1,
+                            mainAxisSpacing: 1,
+                            children: List.generate(16, (idx) {
+                              final on = r.celdasBase.contains(idx);
+                              return pw.Container(
+                                color: on ? color : PdfColors.grey300,
+                              );
+                            }),
+                          ),
+                        ),
+                      ),
+                    ),
+                    _cellText(
+                      r.montoSugerido != null
+                          ? '${r.nombre} (\$${r.montoSugerido!.toStringAsFixed(0)})'
+                          : r.nombre,
+                      isBold: true,
+                    ),
+                    _cellText(r.fraseCanto),
+                    _cellText(r.activa ? 'ACTIVO' : 'Inactivo', align: pw.TextAlign.center),
+                  ],
+                );
+              }),
+            ],
+          ),
+        ],
+      ),
+    );
+    return doc.save();
+  }
+
   /// Genera y abre el visor/impresión de PDF para la Ficha y Registro de un Jugador.
   static Future<void> imprimirFichaJugador({
     required JugadorModel jugador,
     required List<PremioGanadorModel> premios,
     String? tituloJornada,
+    List<TablaLoteriaModel>? tablas,
   }) async {
     final pdfBytes = await generarPdfFichaJugador(
       jugador: jugador,
       premios: premios,
       tituloJornada: tituloJornada,
+      tablas: tablas,
     );
 
     await Printing.layoutPdf(
       onLayout: (PdfPageFormat format) async => pdfBytes,
-      name: 'Ficha_Jugador_${jugador.nombre.replaceAll(' ', '_')}.pdf',
+      name: 'Ficha_Socio_${jugador.nombre.replaceAll(' ', '_')}.pdf',
     );
   }
 
@@ -520,17 +763,16 @@ class PdfReportService {
     required JugadorModel jugador,
     required List<PremioGanadorModel> premios,
     String? tituloJornada,
+    List<TablaLoteriaModel>? tablas,
   }) async {
     final doc = pw.Document();
 
     doc.addPage(
-      pw.Page(
+      pw.MultiPage(
         pageFormat: PdfPageFormat.letter,
         margin: const pw.EdgeInsets.all(32),
         build: (pw.Context context) {
-          return pw.Column(
-            crossAxisAlignment: pw.CrossAxisAlignment.start,
-            children: [
+          return [
               pw.Container(
                 padding: const pw.EdgeInsets.all(16),
                 decoration: pw.BoxDecoration(
@@ -544,7 +786,7 @@ class PdfReportService {
                       crossAxisAlignment: pw.CrossAxisAlignment.start,
                       children: [
                         pw.Text(
-                          'FICHA DE PARTICIPANTE',
+                          'FICHA DE SOCIO / PARTICIPANTE',
                           style: pw.TextStyle(color: PdfColors.white, fontSize: 18, fontWeight: pw.FontWeight.bold),
                         ),
                         if (tituloJornada != null)
@@ -578,13 +820,48 @@ class PdfReportService {
                         pw.Text('Nombre: ${jugador.nombre}', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 14)),
                         if (jugador.alias != null && jugador.alias!.isNotEmpty)
                           pw.Text('Alias: ${jugador.alias}', style: const pw.TextStyle(fontSize: 11, color: PdfColors.grey700)),
+                        if (jugador.telefono != null && jugador.telefono!.isNotEmpty)
+                          pw.Text('Teléfono: ${jugador.telefono}', style: const pw.TextStyle(fontSize: 10, color: PdfColors.grey700)),
                         pw.Text('Registrado: ${_dateFormat.format(jugador.fechaRegistro)}', style: const pw.TextStyle(fontSize: 10, color: PdfColors.grey600)),
                       ],
                     ),
+                    _buildMetricCard('Tablas', '${tablas?.length ?? 0}'),
                     _buildMetricCard('Total Premios', '${premios.length}'),
                   ],
                 ),
               ),
+              if (tablas != null && tablas.isNotEmpty) ...[
+                pw.SizedBox(height: 18),
+                pw.Text(
+                  'TABLAS REGISTRADAS (${tablas.length})',
+                  style: pw.TextStyle(fontSize: 13, fontWeight: pw.FontWeight.bold, color: PdfColor.fromHex('#006847')),
+                ),
+                pw.SizedBox(height: 6),
+                ...tablas.map((t) {
+                  final cartasTxt = t.casillas
+                      .map((n) => '#$n ${CartasCatalogo.obtenerPorNumero(n).nombre}')
+                      .join(', ');
+                  return pw.Container(
+                    margin: const pw.EdgeInsets.only(bottom: 6),
+                    padding: const pw.EdgeInsets.all(8),
+                    decoration: pw.BoxDecoration(
+                      border: pw.Border.all(color: PdfColors.grey300),
+                      borderRadius: const pw.BorderRadius.all(pw.Radius.circular(6)),
+                    ),
+                    child: pw.Column(
+                      crossAxisAlignment: pw.CrossAxisAlignment.start,
+                      children: [
+                        pw.Text(
+                          '${t.etiqueta} • ${t.activaEnSesion ? "ACTIVA EN SESIÓN" : "Inactiva"}',
+                          style: pw.TextStyle(fontSize: 10, fontWeight: pw.FontWeight.bold),
+                        ),
+                        pw.SizedBox(height: 3),
+                        pw.Text(cartasTxt, style: const pw.TextStyle(fontSize: 8, color: PdfColors.grey800)),
+                      ],
+                    ),
+                  );
+                }),
+              ],
               pw.SizedBox(height: 20),
               pw.Text(
                 'HISTORIAL DE PREMIOS GANADOS',
@@ -595,7 +872,7 @@ class PdfReportService {
                 pw.Padding(
                   padding: const pw.EdgeInsets.symmetric(vertical: 20),
                   child: pw.Center(
-                    child: pw.Text('No se han registrado premios para este jugador aún.', style: const pw.TextStyle(color: PdfColors.grey600)),
+                    child: pw.Text('No se han registrado premios para este socio aún.', style: const pw.TextStyle(color: PdfColors.grey600)),
                   ),
                 )
               else
@@ -614,7 +891,7 @@ class PdfReportService {
                     ...premios.map((p) {
                       return pw.TableRow(
                         children: [
-                          _cellText(_nombrePremio(p.tipoPremio), isBold: p.tipoPremio == 'loteria'),
+                          _cellText(p.tituloPremio, isBold: p.tipoPremio == 'loteria'),
                           _cellText('#${p.cartaCorteNumero} ${p.cartaCorteNombre}'),
                           _cellText(_dateFormat.format(p.fechaHora)),
                           _cellText(p.montoPremio != null ? '\$${p.montoPremio!.toStringAsFixed(2)}' : '-', align: pw.TextAlign.right),
@@ -623,8 +900,7 @@ class PdfReportService {
                     }),
                   ],
                 ),
-            ],
-          );
+          ];
         },
       ),
     );

@@ -1,10 +1,14 @@
 import 'dart:async';
 import 'package:path/path.dart';
 import 'package:sqflite/sqflite.dart';
+import '../core/reglas_preset_catalogo.dart';
+import '../models/club_config_model.dart';
 import '../models/jugador_model.dart';
 import '../models/jornada_model.dart';
 import '../models/partida_model.dart';
 import '../models/premio_ganador_model.dart';
+import '../models/regla_premio_model.dart';
+import '../models/tabla_loteria_model.dart';
 
 /// Gestor de base de datos SQLite local para Lotería Mexicana.
 /// Toda lectura y escritura se fundamenta estrictamente en los modelos de datos autorizados.
@@ -26,13 +30,14 @@ class DatabaseHelper {
 
     return await openDatabase(
       path,
-      version: 1,
+      version: 2,
       onCreate: _createDB,
+      onUpgrade: _upgradeDB,
     );
   }
 
   Future<void> _createDB(Database db, int version) async {
-    // 1. Tabla Jugadores
+    // 1. Tabla Jugadores / Socios
     await db.execute('''
       CREATE TABLE jugadores (
         id TEXT PRIMARY KEY,
@@ -44,7 +49,7 @@ class DatabaseHelper {
       )
     ''');
 
-    // 2. Tabla Jornadas
+    // 2. Tabla Jornadas / Sesiones
     await db.execute('''
       CREATE TABLE jornadas (
         id TEXT PRIMARY KEY,
@@ -87,16 +92,120 @@ class DatabaseHelper {
         cartaCorteNombre TEXT NOT NULL,
         fechaHora TEXT NOT NULL,
         montoPremio REAL,
+        reglaPremioId TEXT,
+        nombrePremioMostrado TEXT,
+        tablaId TEXT,
+        numeroTabla INTEGER,
+        casillasGanadoras TEXT,
         FOREIGN KEY (partidaId) REFERENCES partidas (id) ON DELETE CASCADE,
         FOREIGN KEY (jornadaId) REFERENCES jornadas (id) ON DELETE CASCADE
       )
     ''');
+
+    await _crearTablasClubYReglas(db);
 
     // Índices para optimizar consultas de reportes
     await db.execute('CREATE INDEX idx_partidas_jornada ON partidas(jornadaId)');
     await db.execute('CREATE INDEX idx_premios_partida ON premios_ganadores(partidaId)');
     await db.execute('CREATE INDEX idx_premios_jornada ON premios_ganadores(jornadaId)');
     await db.execute('CREATE INDEX idx_premios_jugador ON premios_ganadores(jugadorId)');
+
+    await _sembrarDatosInicialesClub(db);
+  }
+
+  Future<void> _crearTablasClubYReglas(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS club_config (
+        id TEXT PRIMARY KEY,
+        nombre TEXT NOT NULL,
+        ubicacion TEXT NOT NULL,
+        logoPath TEXT,
+        velocidadDefaultSegundos REAL NOT NULL,
+        incluirCoplaDefault INTEGER NOT NULL,
+        autoReanudarSegundos INTEGER,
+        ultimaActualizacion TEXT NOT NULL
+      )
+    ''');
+
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS reglas_premio (
+        id TEXT PRIMARY KEY,
+        codigo TEXT NOT NULL,
+        nombre TEXT NOT NULL,
+        fraseCanto TEXT NOT NULL,
+        activa INTEGER NOT NULL,
+        ordenPrioridad INTEGER NOT NULL,
+        montoSugerido REAL,
+        celdasBase TEXT NOT NULL,
+        permiteRotaciones INTEGER NOT NULL,
+        permiteTraslaciones INTEGER NOT NULL,
+        incluirDiagonales INTEGER NOT NULL,
+        finalizaPartida INTEGER NOT NULL,
+        esPreset INTEGER NOT NULL,
+        colorHex TEXT NOT NULL
+      )
+    ''');
+
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS tablas_loteria (
+        id TEXT PRIMARY KEY,
+        socioId TEXT NOT NULL,
+        numeroTabla INTEGER NOT NULL,
+        alias TEXT,
+        casillas TEXT NOT NULL,
+        activaEnSesion INTEGER NOT NULL,
+        fotoReferenciaPath TEXT,
+        fechaRegistro TEXT NOT NULL,
+        FOREIGN KEY (socioId) REFERENCES jugadores (id) ON DELETE CASCADE
+      )
+    ''');
+
+    await db.execute('CREATE INDEX IF NOT EXISTS idx_tablas_socio ON tablas_loteria(socioId)');
+  }
+
+  Future<void> _upgradeDB(Database db, int oldVersion, int newVersion) async {
+    if (oldVersion < 2) {
+      await _crearTablasClubYReglas(db);
+
+      final cols = await db.rawQuery('PRAGMA table_info(premios_ganadores)');
+      final existentes = cols.map((c) => c['name'] as String).toSet();
+      const nuevasCols = {
+        'reglaPremioId': 'TEXT',
+        'nombrePremioMostrado': 'TEXT',
+        'tablaId': 'TEXT',
+        'numeroTabla': 'INTEGER',
+        'casillasGanadoras': 'TEXT',
+      };
+      for (final entry in nuevasCols.entries) {
+        if (!existentes.contains(entry.key)) {
+          await db.execute('ALTER TABLE premios_ganadores ADD COLUMN ${entry.key} ${entry.value}');
+        }
+      }
+
+      await _sembrarDatosInicialesClub(db);
+    }
+  }
+
+  Future<void> _sembrarDatosInicialesClub(Database db) async {
+    final clubes = await db.query('club_config', limit: 1);
+    if (clubes.isEmpty) {
+      await db.insert(
+        'club_config',
+        ClubConfigModel.porDefecto().toMap(),
+        conflictAlgorithm: ConflictAlgorithm.ignore,
+      );
+    }
+
+    final reglas = await db.query('reglas_premio', limit: 1);
+    if (reglas.isEmpty) {
+      for (final regla in ReglasPresetCatalogo.presetsIniciales()) {
+        await db.insert(
+          'reglas_premio',
+          regla.toMap(),
+          conflictAlgorithm: ConflictAlgorithm.ignore,
+        );
+      }
+    }
   }
 
   // ==========================================
@@ -139,6 +248,11 @@ class DatabaseHelper {
 
   Future<int> deleteJugador(String id) async {
     final db = await database;
+    await db.delete(
+      'tablas_loteria',
+      where: 'socioId = ?',
+      whereArgs: [id],
+    );
     return await db.delete(
       'jugadores',
       where: 'id = ?',
@@ -316,6 +430,132 @@ class DatabaseHelper {
   Future<int> deletePremioGanador(String id) async {
     final db = await database;
     return await db.delete('premios_ganadores', where: 'id = ?', whereArgs: [id]);
+  }
+
+  // ==========================================
+  // OPERACIONES PARA CLUB CONFIG
+  // ==========================================
+  Future<ClubConfigModel> getClubConfig() async {
+    final db = await database;
+    final result = await db.query('club_config', limit: 1);
+    if (result.isNotEmpty) {
+      return ClubConfigModel.fromMap(result.first);
+    }
+    final defecto = ClubConfigModel.porDefecto();
+    await upsertClubConfig(defecto);
+    return defecto;
+  }
+
+  Future<int> upsertClubConfig(ClubConfigModel config) async {
+    final db = await database;
+    return await db.insert(
+      'club_config',
+      config.toMap(),
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  // ==========================================
+  // OPERACIONES PARA REGLAS DE PREMIO (PATRONES 4x4)
+  // ==========================================
+  Future<List<ReglaPremioModel>> getReglasPremio({bool soloActivas = false}) async {
+    final db = await database;
+    final where = soloActivas ? 'activa = 1' : null;
+    final result = await db.query(
+      'reglas_premio',
+      where: where,
+      orderBy: 'ordenPrioridad ASC',
+    );
+    return result.map((e) => ReglaPremioModel.fromMap(e)).toList();
+  }
+
+  Future<int> upsertReglaPremio(ReglaPremioModel regla) async {
+    final db = await database;
+    return await db.insert(
+      'reglas_premio',
+      regla.toMap(),
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<void> reordenarReglasPremio(List<ReglaPremioModel> reglasOrdenadas) async {
+    final db = await database;
+    final batch = db.batch();
+    for (int i = 0; i < reglasOrdenadas.length; i++) {
+      final actualizada = reglasOrdenadas[i].copyWith(ordenPrioridad: i + 1);
+      batch.insert(
+        'reglas_premio',
+        actualizada.toMap(),
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    }
+    await batch.commit(noResult: true);
+  }
+
+  Future<int> deleteReglaPremio(String id) async {
+    final db = await database;
+    return await db.delete('reglas_premio', where: 'id = ?', whereArgs: [id]);
+  }
+
+  Future<void> restaurarPresetsReglas() async {
+    final db = await database;
+    await db.delete('reglas_premio');
+    for (final regla in ReglasPresetCatalogo.presetsIniciales()) {
+      await db.insert(
+        'reglas_premio',
+        regla.toMap(),
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    }
+  }
+
+  // ==========================================
+  // OPERACIONES PARA TABLAS DE LOTERÍA 4x4
+  // ==========================================
+  Future<List<TablaLoteriaModel>> getTablasLoteria({
+    String? socioId,
+    bool soloActivas = false,
+  }) async {
+    final db = await database;
+    final whereParts = <String>[];
+    final args = <Object?>[];
+
+    if (socioId != null) {
+      whereParts.add('socioId = ?');
+      args.add(socioId);
+    }
+    if (soloActivas) {
+      whereParts.add('activaEnSesion = 1');
+    }
+
+    final result = await db.query(
+      'tablas_loteria',
+      where: whereParts.isEmpty ? null : whereParts.join(' AND '),
+      whereArgs: args.isEmpty ? null : args,
+      orderBy: 'numeroTabla ASC, fechaRegistro ASC',
+    );
+    return result.map((e) => TablaLoteriaModel.fromMap(e)).toList();
+  }
+
+  Future<int> getSiguienteNumeroTabla() async {
+    final db = await database;
+    final result = await db.rawQuery('SELECT MAX(numeroTabla) AS maxNum FROM tablas_loteria');
+    final maxNum = result.isNotEmpty ? (result.first['maxNum'] as int? ?? 0) : 0;
+    return maxNum + 1;
+  }
+
+  Future<int> upsertTablaLoteria(TablaLoteriaModel tabla) async {
+    final db = await database;
+    return await db.insert(
+      'tablas_loteria',
+      tabla.toMap(),
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<int> deleteTablaLoteria(String id) async {
+    final db = await database;
+    return await db.delete('tablas_loteria', where: 'id = ?', whereArgs: [id]);
   }
 
   Future<void> close() async {

@@ -1,16 +1,23 @@
 import 'dart:async';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import '../../core/app_theme.dart';
+import '../../controllers/club_controller.dart';
 import '../../controllers/jornada_controller.dart';
-import 'jornada_screen.dart';
+import 'home_shell_screen.dart';
 
 /// Pantalla de bienvenida animada (Splash Screen) con identidad visual folclórica mexicana moderna.
 class SplashScreen extends StatefulWidget {
   final JornadaController jornadaController;
+  final ClubController clubController;
 
-  const SplashScreen({super.key, required this.jornadaController});
+  const SplashScreen({
+    super.key,
+    required this.jornadaController,
+    required this.clubController,
+  });
 
   @override
   State<SplashScreen> createState() => _SplashScreenState();
@@ -32,7 +39,10 @@ class _SplashScreenState extends State<SplashScreen> {
           PageRouteBuilder(
             transitionDuration: const Duration(milliseconds: 650),
             pageBuilder: (context, animation, secondaryAnimation) =>
-                JornadaScreen(controller: widget.jornadaController),
+                HomeShellScreen(
+                  jornadaController: widget.jornadaController,
+                  clubController: widget.clubController,
+                ),
             transitionsBuilder: (context, animation, secondaryAnimation, child) {
               return FadeTransition(opacity: animation, child: child);
             },
@@ -87,14 +97,20 @@ class _SplashScreenState extends State<SplashScreen> {
                   ),
                   child: ClipRRect(
                     borderRadius: BorderRadius.circular(100),
-                    child: Image.asset(
-                      'assets/images/app_logo.png',
-                      fit: BoxFit.cover,
-                      errorBuilder: (ctx, err, stack) => Container(
-                        color: AppTheme.amarilloCempasuchil,
-                        child: const Icon(Icons.style, size: 80, color: Colors.white),
-                      ),
-                    ),
+                    child: (widget.clubController.club.logoPath != null &&
+                            File(widget.clubController.club.logoPath!).existsSync())
+                        ? Image.file(
+                            File(widget.clubController.club.logoPath!),
+                            fit: BoxFit.cover,
+                          )
+                        : Image.asset(
+                            'assets/images/app_logo.png',
+                            fit: BoxFit.cover,
+                            errorBuilder: (ctx, err, stack) => Container(
+                              color: AppTheme.amarilloCempasuchil,
+                              child: const Icon(Icons.style, size: 80, color: Colors.white),
+                            ),
+                          ),
                   ),
                 ),
               )
@@ -105,13 +121,14 @@ class _SplashScreenState extends State<SplashScreen> {
               const SizedBox(height: 28),
 
               // Título Principal
-              const Text(
-                'LOTERÍA MEXICANA',
-                style: TextStyle(
+              Text(
+                widget.clubController.club.nombre.toUpperCase(),
+                textAlign: TextAlign.center,
+                style: const TextStyle(
                   color: Colors.white,
-                  fontSize: 28,
+                  fontSize: 26,
                   fontWeight: FontWeight.w900,
-                  letterSpacing: 2.5,
+                  letterSpacing: 2.0,
                   shadows: [
                     Shadow(
                       color: Colors.black45,

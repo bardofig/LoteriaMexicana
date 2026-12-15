@@ -1,9 +1,14 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart';
 import '../core/cartas_catalogo.dart';
+import '../domain/evaluador_ganadores_engine.dart';
 import '../models/carta_loteria_model.dart';
+import '../models/jugador_model.dart';
 import '../models/partida_model.dart';
 import '../models/premio_ganador_model.dart';
+import '../models/regla_premio_model.dart';
+import '../models/tabla_loteria_model.dart';
+import '../services/alerta_sonora_service.dart';
 import '../services/barajador_service.dart';
 import '../services/cantador_tts_service.dart';
 import '../services/database_helper.dart';
@@ -33,12 +38,21 @@ class PartidaController extends ChangeNotifier {
 
   final List<PremioGanadorModel> _ganadoresRegistrados = [];
 
+  // Configuración del motor automático en tiempo real
+  List<ReglaPremioModel> _reglasActivas = [];
+  List<TablaLoteriaModel> _tablasActivas = [];
+  Map<String, JugadorModel> _sociosPorId = {};
+  final Set<String> _reglasYaGanadasIds = {};
+  int? _autoReanudarSegundos;
+  ResultadoEvaluacionCarta? _ultimoResultadoAutomatico;
+  void Function(ResultadoEvaluacionCarta resultado)? onGanadoresAutomaticosDetectados;
+
   PartidaController({
     required this.jornadaId,
     required this.numeroPartida,
-    double velocidadInicial = 3.5,
+    double velocidadInicial = 4.0,
   }) {
-    _velocidadSegundos = velocidadInicial;
+    _velocidadSegundos = velocidadInicial.clamp(2.0, 15.0);
   }
 
   // Getters
@@ -51,6 +65,42 @@ class PartidaController extends ChangeNotifier {
   int get cartasRestantes => 54 - _cartasCantadas.length;
   bool get incluirCopla => _incluirCopla;
   List<PremioGanadorModel> get ganadoresRegistrados => List.unmodifiable(_ganadoresRegistrados);
+  List<ReglaPremioModel> get reglasActivas => List.unmodifiable(_reglasActivas);
+  List<TablaLoteriaModel> get tablasActivas => List.unmodifiable(_tablasActivas);
+  Set<String> get reglasYaGanadasIds => Set.unmodifiable(_reglasYaGanadasIds);
+  int? get autoReanudarSegundos => _autoReanudarSegundos;
+  ResultadoEvaluacionCarta? get ultimoResultadoAutomatico => _ultimoResultadoAutomatico;
+
+  /// Conecta las reglas 4x4 configuradas del club, las tablas activas y los socios
+  /// para habilitar la detección automática de ganadores en tiempo real.
+  void configurarMotorAutomatico({
+    required List<ReglaPremioModel> reglasActivas,
+    required List<TablaLoteriaModel> tablasActivas,
+    required Map<String, JugadorModel> sociosPorId,
+    int? autoReanudarSegundos,
+  }) {
+    _reglasActivas = reglasActivas.where((r) => r.activa).toList()
+      ..sort((a, b) => a.ordenPrioridad.compareTo(b.ordenPrioridad));
+    _tablasActivas = tablasActivas.where((t) => t.activaEnSesion).toList();
+    _sociosPorId = Map<String, JugadorModel>.from(sociosPorId);
+    _autoReanudarSegundos = autoReanudarSegundos;
+    _sincronizarReglasYaGanadas();
+    notifyListeners();
+  }
+
+  void _sincronizarReglasYaGanadas() {
+    for (final p in _ganadoresRegistrados) {
+      if (p.reglaPremioId != null && p.reglaPremioId!.isNotEmpty) {
+        _reglasYaGanadasIds.add(p.reglaPremioId!);
+      } else {
+        for (final r in _reglasActivas) {
+          if (r.codigo.toLowerCase() == p.tipoPremio.toLowerCase()) {
+            _reglasYaGanadasIds.add(r.id);
+          }
+        }
+      }
+    }
+  }
 
   CartaLoteriaModel? get cartaActual {
     if (_indiceActual >= 0 && _indiceActual < _cartasBarajadas.length) {
@@ -79,13 +129,31 @@ class PartidaController extends ChangeNotifier {
 
   /// Retorna la lista de premios que aún no tienen ganador registrado.
   List<String> get premiosPendientes {
+    if (_reglasActivas.isNotEmpty) {
+      return _reglasActivas
+          .where((r) => !_reglasYaGanadasIds.contains(r.id))
+          .map((r) => r.codigo)
+          .toList();
+    }
     const todos = ['centro', 'cuatro_esquinas', 'siete', 'loteria'];
     final ganados = _ganadoresRegistrados.map((g) => g.tipoPremio).toSet();
     return todos.where((p) => !ganados.contains(p)).toList();
   }
 
+  /// Lista completa de objetos [ReglaPremioModel] pendientes en esta partida.
+  List<ReglaPremioModel> get reglasPendientes {
+    return _reglasActivas
+        .where((r) => !_reglasYaGanadasIds.contains(r.id))
+        .toList();
+  }
+
   /// Anuncia auditivamente los premios que continúan en disputa.
   Future<void> anunciarPremiosPendientes() async {
+    if (_reglasActivas.isNotEmpty) {
+      final nombres = reglasPendientes.map((r) => r.nombre).toList();
+      await CantadorTtsService.instance.cantarPremiosPendientes(nombres);
+      return;
+    }
     final nombres = premiosPendientes.map((p) {
       switch (p) {
         case 'centro':
@@ -150,6 +218,8 @@ class PartidaController extends ChangeNotifier {
     final premiosDb = await DatabaseHelper.instance.getPremiosPorPartida(partida.id);
     _ganadoresRegistrados.clear();
     _ganadoresRegistrados.addAll(premiosDb);
+    _reglasYaGanadasIds.clear();
+    _sincronizarReglasYaGanadas();
 
     if (partida.estado == 'finalizada' || _cartasCantadas.length >= 54) {
       _estado = EstadoPartida.finalizada;
@@ -234,12 +304,80 @@ class PartidaController extends ChangeNotifier {
       incluirCopla: _incluirCopla,
     );
 
+    // 3. Evaluar en tiempo real todas las tablas activas de los socios
+    if (_reglasActivas.isNotEmpty && _tablasActivas.isNotEmpty) {
+      final eval = EvaluadorGanadoresEngine.evaluarCarta(
+        cartaCorteNumero: numeroCarta,
+        cartasCantadas: _cartasCantadas.toSet(),
+        reglasActivas: _reglasActivas,
+        tablasActivas: _tablasActivas,
+        sociosPorId: _sociosPorId,
+        reglasYaGanadasIds: _reglasYaGanadasIds,
+      );
+
+      if (eval.huboGanadores) {
+        _tokenCiclo++;
+        _timerCantado?.cancel();
+        _ultimoResultadoAutomatico = eval;
+
+        if (eval.finalizaPartida) {
+          _estado = EstadoPartida.finalizada;
+        } else {
+          _estado = EstadoPartida.pausada;
+        }
+
+        for (final h in eval.hallazgos) {
+          _reglasYaGanadasIds.add(h.regla.id);
+          final premioModel = PremioGanadorModel(
+            id: "premio_${DateTime.now().microsecondsSinceEpoch}_${_ganadoresRegistrados.length}",
+            partidaId: _partidaId ?? "partida_sin_id",
+            jornadaId: jornadaId,
+            tipoPremio: h.regla.codigo,
+            jugadorId: h.socio.id,
+            nombreJugador: h.socio.nombre,
+            cartaCorteNumero: numeroCarta,
+            cartaCorteNombre: carta.nombre,
+            fechaHora: DateTime.now(),
+            montoPremio: h.regla.montoSugerido,
+            reglaPremioId: h.regla.id,
+            nombrePremioMostrado: h.regla.nombre,
+            tablaId: h.tabla.id,
+            numeroTabla: h.tabla.numeroTabla,
+            casillasGanadoras: h.celdasGanadoras,
+          );
+          _ganadoresRegistrados.add(premioModel);
+          await DatabaseHelper.instance.insertPremioGanador(premioModel);
+        }
+
+        if (eval.finalizaPartida) {
+          await finalizarPartida();
+        } else {
+          notifyListeners();
+          _guardarEstadoPartida();
+        }
+
+        await AlertaSonoraService.instance.reproducirFanfarria();
+        await CantadorTtsService.instance.anunciarGanadoresAutomaticos(eval.hallazgos);
+        onGanadoresAutomaticosDetectados?.call(eval);
+        return false;
+      }
+    }
+
     return true;
   }
 
-  /// Modifica la velocidad en caliente (de 1.5s a 10.0s).
+  /// Permite sacar manualmente la siguiente carta cuando la partida está en pausa o sin iniciar.
+  Future<void> avanzarManual() async {
+    if (_estado == EstadoPartida.finalizada) return;
+    if (_estado == EstadoPartida.noIniciada) {
+      _estado = EstadoPartida.pausada;
+    }
+    await avanzarSiguienteCarta();
+  }
+
+  /// Modifica la velocidad en caliente (de 2.0s a 15.0s).
   void setVelocidad(double nuevaVelocidad) {
-    _velocidadSegundos = nuevaVelocidad.clamp(1.5, 10.0);
+    _velocidadSegundos = nuevaVelocidad.clamp(2.0, 15.0);
     notifyListeners();
     _guardarEstadoPartida();
   }
@@ -299,6 +437,11 @@ class PartidaController extends ChangeNotifier {
     required String nombreJugador,
     CartaLoteriaModel? cartaGanadora,
     double? montoPremio,
+    String? reglaPremioId,
+    String? nombrePremioMostrado,
+    String? tablaId,
+    int? numeroTabla,
+    List<int>? casillasGanadoras,
   }) async {
     final cartaCorte = cartaGanadora ?? cartaActual;
     final premioModel = PremioGanadorModel(
@@ -312,13 +455,27 @@ class PartidaController extends ChangeNotifier {
       cartaCorteNombre: cartaCorte?.nombre ?? "Desconocida",
       fechaHora: DateTime.now(),
       montoPremio: montoPremio,
+      reglaPremioId: reglaPremioId,
+      nombrePremioMostrado: nombrePremioMostrado,
+      tablaId: tablaId,
+      numeroTabla: numeroTabla,
+      casillasGanadoras: casillasGanadoras,
     );
 
     _ganadoresRegistrados.add(premioModel);
+    if (reglaPremioId != null) {
+      _reglasYaGanadasIds.add(reglaPremioId);
+    } else {
+      for (final r in _reglasActivas) {
+        if (r.codigo.toLowerCase() == tipoPremio.toLowerCase()) {
+          _reglasYaGanadasIds.add(r.id);
+        }
+      }
+    }
     await DatabaseHelper.instance.insertPremioGanador(premioModel);
     notifyListeners();
 
-    // Regla: Si el premio es 'loteria', la partida ha culminado formalmente.
+    // Regla: Si el premio es 'loteria' o finaliza partida, la partida ha culminado formalmente.
     if (tipoPremio == 'loteria') {
       await finalizarPartida();
     }
@@ -326,6 +483,7 @@ class PartidaController extends ChangeNotifier {
 
   /// Finaliza formalmente la partida tras el premio mayor de Lotería.
   Future<void> finalizarPartida() async {
+    _tokenCiclo++;
     _timerCantado?.cancel();
     await CantadorTtsService.instance.detener();
     _estado = EstadoPartida.finalizada;
@@ -336,7 +494,7 @@ class PartidaController extends ChangeNotifier {
         id: _partidaId!,
         jornadaId: jornadaId,
         numeroPartida: numeroPartida,
-        fechaInicio: DateTime.now(), // preservado o actualizado
+        fechaInicio: _fechaInicio,
         fechaFin: DateTime.now(),
         velocidadSegundos: _velocidadSegundos,
         estado: 'finalizada',

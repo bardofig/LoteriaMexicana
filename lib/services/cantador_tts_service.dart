@@ -1,4 +1,5 @@
 import 'package:flutter_tts/flutter_tts.dart';
+import '../domain/evaluador_ganadores_engine.dart';
 
 /// Servicio de síntesis de voz (TTS) para el cantado de la Lotería Mexicana.
 /// Maneja entonación mexicana festiva, volumen, velocidad y los pregones tradicionales.
@@ -224,6 +225,36 @@ class CantadorTtsService {
   /// Canta mensaje de despedida o cierre de sesión.
   Future<void> cantarCierreSesion() async {
     await _hablar("Sesión de lotería finalizada. ¡Felicidades a todos los ganadores!");
+  }
+
+  /// Anuncia automáticamente uno o varios ganadores detectados por el motor en vivo.
+  Future<void> anunciarGanadoresAutomaticos(List<HallazgoGanador> hallazgos) async {
+    if (hallazgos.isEmpty) return;
+
+    final porRegla = <String, List<HallazgoGanador>>{};
+    for (final h in hallazgos) {
+      porRegla.putIfAbsent(h.regla.id, () => []).add(h);
+    }
+
+    final partes = <String>[];
+    for (final lista in porRegla.values) {
+      final regla = lista.first.regla;
+      if (lista.length == 1) {
+        final h = lista.first;
+        partes.add(
+          '¡${regla.fraseCanto} ganado por ${h.socio.nombre} con la tabla número ${h.tabla.numeroTabla}!',
+        );
+      } else {
+        final detalle = lista
+            .map((h) => '${h.socio.nombre} tabla ${h.tabla.numeroTabla}')
+            .join(' y ');
+        partes.add(
+          '¡Empate en ${regla.nombre}! Ganaron $detalle.',
+        );
+      }
+    }
+
+    await _hablar('¡Atención! ${partes.join(' ')}');
   }
 
   /// Detiene cualquier habla en progreso.

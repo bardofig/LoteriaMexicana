@@ -1,21 +1,31 @@
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../core/app_theme.dart';
+import '../../controllers/club_controller.dart';
 import '../../controllers/jornada_controller.dart';
 import '../../controllers/partida_controller.dart';
 import '../../models/jugador_model.dart';
 import '../../services/cantador_tts_service.dart';
 import '../../services/escucha_voz_service.dart';
 import '../../services/pdf_report_service.dart';
+import '../widgets/pdf_acciones_sheet.dart';
+import 'club_config_screen.dart';
 import 'partida_screen.dart';
 import 'historial_consultas_screen.dart';
+import 'socio_detalle_screen.dart';
 
-/// Pantalla principal de gestión de la Jornada de Lotería y sus jugadores.
+/// Pantalla principal de gestión de la Sesión de Lotería y sus socios participantes.
 /// Equipada con gestos: Drag & Drop, Dismissible (deslizar para acción), Pull-to-refresh y Long Press.
 class JornadaScreen extends StatefulWidget {
   final JornadaController controller;
+  final ClubController? clubController;
 
-  const JornadaScreen({super.key, required this.controller});
+  const JornadaScreen({
+    super.key,
+    required this.controller,
+    this.clubController,
+  });
 
   @override
   State<JornadaScreen> createState() => _JornadaScreenState();
@@ -28,7 +38,9 @@ class _JornadaScreenState extends State<JornadaScreen> {
   void initState() {
     super.initState();
     widget.controller.addListener(_actualizar);
-    _iniciarEscuchaVozJornada();
+    if (EscuchaVozService.instance.estaActivo) {
+      _iniciarEscuchaVozJornada();
+    }
   }
 
   void _actualizar() {
@@ -375,11 +387,16 @@ class _JornadaScreenState extends State<JornadaScreen> {
       );
       await partidaCtrl.cargarPartidaExistente(partidaInconclusa);
     } else {
-      // Inicia una nueva partida
+      // Inicia una nueva partida con preferencias del Club
       final numPartida = widget.controller.partidas.length + 1;
       partidaCtrl = PartidaController(
         jornadaId: j.id,
         numeroPartida: numPartida,
+        velocidadInicial:
+            widget.clubController?.club.velocidadDefaultSegundos ?? 4.0,
+      );
+      partidaCtrl.setIncluirCopla(
+        widget.clubController?.club.incluirCoplaDefault ?? false,
       );
       await partidaCtrl.inicializarPartida();
     }
@@ -393,12 +410,57 @@ class _JornadaScreenState extends State<JornadaScreen> {
           builder: (ctx) => PartidaScreen(
             controller: partidaCtrl,
             jornadaController: widget.controller,
+            clubController: widget.clubController,
+            onFinalizarSesionSolicitada: _finalizarSesionYMostrarPdf,
           ),
         ),
       );
       await widget.controller.recargarDatosJornada();
-      _iniciarEscuchaVozJornada();
+      if (EscuchaVozService.instance.estaActivo) {
+        _iniciarEscuchaVozJornada();
+      }
     }
+  }
+
+  Future<void> _finalizarSesionYMostrarPdf() async {
+    final c = widget.controller;
+    final jornadaCerrando = c.jornadaActual;
+    if (jornadaCerrando == null) return;
+
+    final exito = await c.solicitarFinalizarSesion();
+    if (!exito) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              '¡Atención! Hay una partida activa. Termina la partida antes de finalizar la sesión.',
+            ),
+            backgroundColor: AppTheme.rojoLindo,
+          ),
+        );
+      }
+      return;
+    }
+
+    final jornadaFinal = c.jornadaActual ?? jornadaCerrando;
+    final pdfBytes = await PdfReportService.generarPdfJornada(
+      jornada: jornadaFinal,
+      partidas: c.partidas,
+      premios: c.todosLosPremios,
+      jugadores: c.jugadores,
+      club: widget.clubController?.club,
+      reglas: widget.clubController?.reglas,
+    );
+
+    if (!mounted) return;
+    await PdfAccionesSheet.mostrar(
+      context,
+      pdfBytes: pdfBytes,
+      nombreArchivo: 'Resumen_Sesion_${jornadaFinal.titulo}.pdf',
+      titulo: '¡Sesión de Lotería Finalizada!',
+      subtitulo:
+          '${c.partidas.length} partidas • ${c.todosLosPremios.length} premios otorgados',
+    );
   }
 
   Future<void> _confirmarEliminarPartidaInconclusa() async {
@@ -468,8 +530,21 @@ class _JornadaScreenState extends State<JornadaScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Lotería Mexicana'),
+        title: Text(widget.clubController?.club.nombre ?? 'Club de Lotería Mexicana'),
         actions: [
+          if (widget.clubController != null)
+            IconButton(
+              icon: const Icon(Icons.storefront),
+              tooltip: 'Perfil del Club',
+              onPressed: () {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => ClubConfigScreen(clubController: widget.clubController!),
+                  ),
+                );
+              },
+            ),
           IconButton(
             icon: const Icon(Icons.history_edu),
             tooltip: 'Historial y Consultas',
@@ -485,14 +560,25 @@ class _JornadaScreenState extends State<JornadaScreen> {
           if (jornada != null)
             IconButton(
               icon: const Icon(Icons.picture_as_pdf),
-              tooltip: 'Emitir Reporte PDF de Jornada',
-              onPressed: () {
-                PdfReportService.imprimirReporteJornada(
+              tooltip: 'Resumen PDF de Sesión',
+              onPressed: () async {
+                final bytes = await PdfReportService.generarPdfJornada(
                   jornada: jornada,
                   partidas: c.partidas,
                   premios: c.todosLosPremios,
                   jugadores: c.jugadores,
+                  club: widget.clubController?.club,
+                  reglas: widget.clubController?.reglas,
                 );
+                if (context.mounted) {
+                  PdfAccionesSheet.mostrar(
+                    context,
+                    pdfBytes: bytes,
+                    nombreArchivo: 'Resumen_Sesion_${jornada.titulo}.pdf',
+                    titulo: 'Reporte PDF de Sesión',
+                    subtitulo: '${c.partidas.length} partidas • ${c.todosLosPremios.length} premios',
+                  );
+                }
               },
             ),
           PopupMenuButton<String>(
@@ -567,6 +653,10 @@ class _JornadaScreenState extends State<JornadaScreen> {
 
   Widget _buildJornadaActiva(dynamic jornada) {
     final c = widget.controller;
+    final club = widget.clubController?.club;
+    final logoPath = club?.logoPath;
+    final logoExiste = logoPath != null && File(logoPath).existsSync();
+    final tablasActivasCount = widget.clubController?.tablasActivas.length ?? 0;
 
     return Column(
       children: [
@@ -591,7 +681,26 @@ class _JornadaScreenState extends State<JornadaScreen> {
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Text(jornada.titulo, style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
+                  if (logoExiste) ...[
+                    CircleAvatar(
+                      radius: 20,
+                      backgroundImage: FileImage(File(logoPath)),
+                    ),
+                    const SizedBox(width: 10),
+                  ],
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(jornada.titulo, style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
+                        if (club != null && club.ubicacion.isNotEmpty)
+                          Text(
+                            club.ubicacion,
+                            style: const TextStyle(color: Colors.white70, fontSize: 12),
+                          ),
+                      ],
+                    ),
+                  ),
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                     decoration: BoxDecoration(color: Colors.white24, borderRadius: BorderRadius.circular(8)),
@@ -604,7 +713,8 @@ class _JornadaScreenState extends State<JornadaScreen> {
                 mainAxisAlignment: MainAxisAlignment.spaceAround,
                 children: [
                   _statItem('Partidas', '${c.partidas.length}'),
-                  _statItem('Jugadores', '${c.jugadores.length}'),
+                  _statItem('Socios', '${c.jugadores.length}'),
+                  _statItem('Tablas', '$tablasActivasCount'),
                   _statItem('Premios', '${c.todosLosPremios.length}'),
                 ],
               ),
@@ -692,7 +802,22 @@ class _JornadaScreenState extends State<JornadaScreen> {
                       child: Card(
                         margin: const EdgeInsets.symmetric(vertical: 4),
                         child: ListTile(
-                          onTap: () => _mostrarDetallesJugador(jugador),
+                          onTap: () {
+                            if (widget.clubController != null) {
+                              Navigator.push(
+                                context,
+                                MaterialPageRoute(
+                                  builder: (_) => SocioDetalleScreen(
+                                    socio: jugador,
+                                    jornadaController: widget.controller,
+                                    clubController: widget.clubController!,
+                                  ),
+                                ),
+                              );
+                            } else {
+                              _mostrarDetallesJugador(jugador);
+                            }
+                          },
                           onLongPress: () => _mostrarDetallesJugador(jugador),
                           leading: CircleAvatar(
                             backgroundColor: AppTheme.amarilloCempasuchil,
@@ -746,15 +871,7 @@ class _JornadaScreenState extends State<JornadaScreen> {
                   label: const Text('Finalizar Sesión'),
                   onPressed: () async {
                     HapticFeedback.mediumImpact();
-                    final exito = await c.solicitarFinalizarSesion();
-                    if (!exito && mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text('¡Atención! Hay una partida activa. Termina la partida antes de finalizar la sesión.'),
-                          backgroundColor: AppTheme.rojoLindo,
-                        ),
-                      );
-                    }
+                    await _finalizarSesionYMostrarPdf();
                   },
                 ),
               ),
